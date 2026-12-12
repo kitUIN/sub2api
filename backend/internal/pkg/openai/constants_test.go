@@ -45,6 +45,21 @@ func TestGPT6SolLunaModelIdentity(t *testing.T) {
 	require.False(t, IsGPT6SolOrLunaModelSpelling("gpt-6-luna-preview"))
 }
 
+func TestIsGPT62OrLater(t *testing.T) {
+	for _, model := range []string{
+		"gpt-6.2", "gpt-6.2-astra-high", "gpt-6.3-astra", "provider/GPT_6.4_SOL",
+		"gpt-6.4-astra-openai-compact", "gpt-6.10-other", "gpt-7", "gpt-7.0-sol", "gpt-10-astra",
+	} {
+		require.True(t, IsGPT62OrLater(model), model)
+	}
+	for _, model := range []string{
+		"", "gpt-5.20", "gpt-6", "gpt-6-astra", "gpt-6.0-sol", "gpt-6.1-terra",
+		"other/gpt-6.1-astra-6.4", "not-gpt-6.4-sol", "claude-7", "gpt-6.2x", "gpt-7.", "gpt-7.x-sol",
+	} {
+		require.False(t, IsGPT62OrLater(model), model)
+	}
+}
+
 func TestGPT61SolIdentityAndEffort(t *testing.T) {
 	require.Contains(t, DefaultModelIDs(), "gpt-6.1-sol")
 	for _, id := range []string{"gpt-6.1-sol", "openai/gpt-6.1-sol-max", "GPT_6.1_SOL", "gpt-6.1-sol-openai-compact"} {

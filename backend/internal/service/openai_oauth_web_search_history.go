@@ -119,7 +119,7 @@ func ensureOpenAIOAuthWebSearchToolForHistory(reqBody map[string]any, responsesL
 	callerDeclaredTools = callerDeclaredTools || len(tools) > 0
 
 	switch {
-	case openai.GPT62ModelID(firstNonEmptyString(reqBody["model"])) != "":
+	case openai.IsGPT62OrLater(firstNonEmptyString(reqBody["model"])):
 		at := slices.Index(itemTypes, openAIWebSearchCallItemType)
 		reqBody["input"] = slices.Insert(input, at, any(openAIWebSearchHistoryDeclaration()))
 	case !responsesLite:
@@ -194,7 +194,7 @@ func ensureOpenAIOAuthWebSearchToolForHistoryBody(body []byte, responsesLite boo
 		err  error
 	)
 	switch {
-	case openai.GPT62ModelID(gjson.GetBytes(body, "model").String()) != "":
+	case openai.IsGPT62OrLater(gjson.GetBytes(body, "model").String()):
 		next, err = insertOpenAIAdditionalToolsItemRaw(body, items, slices.Index(itemTypes, openAIWebSearchCallItemType))
 	case !responsesLite && topLevelTools:
 		next, err = sjson.SetBytes(body, "tools.-1", cloneOpenAIWebSearchHistoryTool())

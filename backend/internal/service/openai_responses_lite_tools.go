@@ -90,7 +90,7 @@ func normalizeOpenAIResponsesLiteTools(reqBody map[string]any, account *Account)
 	if account != nil {
 		model = resolveOpenAIAccountUpstreamModelForRequest(account, model, false)
 	}
-	input, err := appendOpenAIResponsesLiteAdditionalTools(reqBody["input"], namespaceTools, openai.GPT62ModelID(model) != "")
+	input, err := appendOpenAIResponsesLiteAdditionalTools(reqBody["input"], namespaceTools, openai.IsGPT62OrLater(model))
 	if err != nil {
 		return false, err
 	}

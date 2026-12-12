@@ -25,7 +25,7 @@ func applyForcedCodexInstructionsTemplate(
 	if templateText == "" {
 		return false, nil
 	}
-	prefix := openai.GPT62ModelID(data.UpstreamModel) != ""
+	prefix := openai.IsGPT62OrLater(data.UpstreamModel)
 	input, _ := reqBody["input"].([]any)
 	var base map[string]any
 	if prefix {

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -227,6 +228,25 @@ func IsGPT6SolOrLunaModelSpelling(model string) bool {
 		}
 	}
 	return false
+}
+
+// IsGPT62OrLater compares numeric versions without requiring a catalog entry.
+func IsGPT62OrLater(model string) bool {
+	rest, ok := strings.CutPrefix(CanonicalizeOpenAIModelAliasSpelling(model), "gpt-")
+	if !ok {
+		return false
+	}
+	version, _, _ := strings.Cut(rest, "-")
+	majorText, minorText, hasMinor := strings.Cut(version, ".")
+	major, err := strconv.ParseUint(majorText, 10, 32)
+	if err != nil || major < 6 {
+		return false
+	}
+	if !hasMinor {
+		return major > 6
+	}
+	minor, err := strconv.ParseUint(minorText, 10, 32)
+	return err == nil && (major > 6 || minor >= 2)
 }
 
 // GPT62ModelID returns the published model ID for local effort and compact

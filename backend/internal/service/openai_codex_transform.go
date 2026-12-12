@@ -306,7 +306,7 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	// callers must also keep the guidance in input as developer (notably
 	// Responses JSON object mode), while Chat Completions compatibility can
 	// omit text-only messages after promoting them losslessly.
-	prefixInstructions := openai.GPT62ModelID(normalizedModel) != ""
+	prefixInstructions := openai.IsGPT62OrLater(normalizedModel)
 	if !prefixInstructions && extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
 		result.Modified = true
 	}
@@ -358,7 +358,7 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		result.Modified = true
 	}
 
-	if prefixInstructions && normalizeGPT62CodexInstructions(reqBody, normalizedModel, !opts.SkipDefaultInstructions) {
+	if prefixInstructions && normalizeCodexPrefixInstructions(reqBody, normalizedModel, !opts.SkipDefaultInstructions) {
 		result.Modified = true
 	}
 
@@ -1384,8 +1384,8 @@ func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) b
 // OpenCode sends its project instructions at the top level on every stateless replay.
 // Move them into the reusable prefix only when the client supplies the whole
 // conversation and there are no other instructions whose precedence could change.
-func prefixOpenCodeGPT62Instructions(reqBody map[string]any, model, userAgent string) bool {
-	if !strings.HasPrefix(strings.ToLower(userAgent), "opencode/") || openai.GPT62ModelID(model) == "" {
+func prefixOpenCodeReplayInstructions(reqBody map[string]any, model, userAgent string) bool {
+	if !strings.HasPrefix(strings.ToLower(userAgent), "opencode/") || !openai.IsGPT62OrLater(model) {
 		return false
 	}
 	if reqBody["store"] != false || reqBody["previous_response_id"] != nil || reqBody["conversation"] != nil ||
@@ -1418,7 +1418,7 @@ func prefixOpenCodeGPT62Instructions(reqBody map[string]any, model, userAgent st
 	return true
 }
 
-func normalizeGPT62CodexInstructions(reqBody map[string]any, model string, supplyDefault bool) bool {
+func normalizeCodexPrefixInstructions(reqBody map[string]any, model string, supplyDefault bool) bool {
 	input, _ := reqBody["input"].([]any)
 	modified := false
 	for _, raw := range input {

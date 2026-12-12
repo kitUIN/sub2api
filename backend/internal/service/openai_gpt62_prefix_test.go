@@ -13,6 +13,41 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestCodexPromptPrefixWithClientDeveloperMessages(t *testing.T) {
+	const history = `{"type":"message","role":"developer","content":[{"type":"input_text","text":"base"}]},{"type":"message","role":"developer","content":"project"},{"type":"message","role":"user","content":"one"}`
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.4-astra", "gpt-6.4-sol", "gpt-6.10-terra", "gpt-7", "gpt-7-codex"} {
+		t.Run(model, func(t *testing.T) {
+			account := instructionsEchoOAuthAccount(false)
+			capture := func(input string) gjson.Result {
+				t.Helper()
+				upstream := instructionsEchoUpstream(`""`)
+				body := `{"model":"` + model + `","stream":true,"store":false,"prompt_cache_key":"session","input":[` + input + `]}`
+				_, _, err := instructionsEchoForward(t, account, upstream, body)
+				require.NoError(t, err)
+				sent := gjson.ParseBytes(upstream.lastBody)
+				require.Equal(t, model, sent.Get("model").String())
+				require.Equal(t, gjson.String, sent.Get("instructions").Type)
+				require.Zero(t, len(sent.Get("instructions").Str))
+				require.Equal(t, gjson.Get(body, "input").Value(), sent.Get("input").Value())
+				return sent.Get("prompt_cache_key")
+			}
+			firstKey := capture(history)
+			nextKey := capture(history + `,{"type":"message","role":"assistant","content":"answer"},{"type":"message","role":"user","content":"two"}`)
+			require.NotEmpty(t, firstKey.Str)
+			require.Equal(t, firstKey.Str, nextKey.Str)
+		})
+	}
+}
+
+func TestCodexPromptPrefixPassthroughLeavesInstructionsAbsent(t *testing.T) {
+	upstream := instructionsEchoUpstream("null")
+	_, _, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(true), upstream,
+		`{"model":"gpt-7-codex","stream":true,"input":[{"type":"message","role":"developer","content":"base"},{"role":"user","content":"one"}]}`)
+	require.NoError(t, err)
+	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+	require.Equal(t, "gpt-7-codex", gjson.GetBytes(upstream.lastBody, "model").String())
+}
+
 func TestOpenCodeGPT62ReplayInstructions(t *testing.T) {
 	const instructions = " Project rules\nsecond line "
 	capture := func(t *testing.T, model, history string) gjson.Result {
@@ -31,7 +66,7 @@ func TestOpenCodeGPT62ReplayInstructions(t *testing.T) {
 		return gjson.ParseBytes(upstream.lastBody)
 	}
 	const user = `{"role":"user","content":"one"}`
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra"} {
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.4-sol"} {
 		t.Run(model, func(t *testing.T) {
 			first := capture(t, model, user)
 			next := capture(t, model, user+`,{"role":"assistant","content":"answer"},{"role":"user","content":"two"}`)
@@ -68,14 +103,14 @@ func TestOpenCodeGPT62ReplayKeepsTurnInstructions(t *testing.T) {
 			for k, v := range tc.fields {
 				body[k] = v
 			}
-			require.False(t, prefixOpenCodeGPT62Instructions(body, tc.model, tc.userAgent))
+			require.False(t, prefixOpenCodeReplayInstructions(body, tc.model, tc.userAgent))
 			require.Equal(t, "this turn", body["instructions"])
 		})
 	}
 }
 
 func TestGPT62OAuthInstructionsPrefixAcrossTurns(t *testing.T) {
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra"} {
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.4-sol"} {
 		t.Run(model, func(t *testing.T) {
 			account := instructionsEchoOAuthAccount(false)
 			account.Credentials["model_mapping"] = map[string]any{"public": model}
@@ -111,14 +146,23 @@ func TestGPT62OAuthInstructionsPrefixAcrossTurns(t *testing.T) {
 }
 
 func TestGPT62ChainedRequestDoesNotRepeatBase(t *testing.T) {
-	body := map[string]any{"model": "gpt-6.2-sol", "previous_response_id": "resp_previous", "input": "turn two"}
-	require.NoError(t, applyCodexOAuthTransform(body, false, false).Error)
-	require.Len(t, body["input"], 1)
-	require.Equal(t, "", body["instructions"])
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.3-astra"} {
+		body := map[string]any{"model": model, "previous_response_id": "resp_previous", "input": "turn two"}
+		require.NoError(t, applyCodexOAuthTransform(body, false, false).Error)
+		require.Len(t, body["input"], 1)
+		require.Equal(t, "", body["instructions"])
+	}
 }
 
 func TestGPT62WebSearchReplayKeepsToolPrefix(t *testing.T) {
-	const previous = `{"model":"gpt-6.2-sol","tools":[{"type":"function","name":"work"}],"input":[{"role":"user","content":"start"},{"type":"additional_tools","role":"developer","tools":[]},{"type":"web_search_call","id":"ws_test"},{"type":"compaction_trigger"}]}`
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.4-astra"} {
+		t.Run(model, func(t *testing.T) { checkWebSearchReplayPrefix(t, model) })
+	}
+}
+
+func checkWebSearchReplayPrefix(t *testing.T, model string) {
+	t.Helper()
+	previous := `{"model":"` + model + `","tools":[{"type":"function","name":"work"}],"input":[{"role":"user","content":"start"},{"type":"additional_tools","role":"developer","tools":[]},{"type":"web_search_call","id":"ws_test"},{"type":"compaction_trigger"}]}`
 	for _, lite := range []bool{false, true} {
 		var decoded map[string]any
 		require.NoError(t, json.Unmarshal([]byte(previous), &decoded))
@@ -143,8 +187,15 @@ func TestGPT62WebSearchReplayKeepsToolPrefix(t *testing.T) {
 }
 
 func TestGPT62LiteNamespaceReplayKeepsPrefix(t *testing.T) {
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.4-sol"} {
+		t.Run(model, func(t *testing.T) { checkLiteNamespaceReplayPrefix(t, model) })
+	}
+}
+
+func checkLiteNamespaceReplayPrefix(t *testing.T, model string) {
+	t.Helper()
 	account := instructionsEchoOAuthAccount(false)
-	account.Credentials["model_mapping"] = map[string]any{"public": "gpt-6.2-astra"}
+	account.Credentials["model_mapping"] = map[string]any{"public": model}
 	normalize := func(input, tools string) gjson.Result {
 		t.Helper()
 		body := []byte(`{"model":"public","input":` + input + `,"tools":` + tools + `}`)
@@ -169,14 +220,16 @@ func TestGPT62LiteNamespaceReplayKeepsPrefix(t *testing.T) {
 }
 
 func TestGPT62ForcedTemplateKeepsLaterGuidanceInPlace(t *testing.T) {
-	const raw = `{"model":"gpt-6.2-astra","input":[{"type":"message","role":"developer","content":"base"},{"role":"user","content":"one"},{"role":"developer","content":"later"}]}`
-	var body map[string]any
-	require.NoError(t, json.Unmarshal([]byte(raw), &body))
-	_, err := applyForcedCodexInstructionsTemplate(body, "operator / {{ .ExistingInstructions }}", forcedCodexInstructionsTemplateData{UpstreamModel: "gpt-6.2-astra"})
-	require.NoError(t, err)
-	result, err := json.Marshal(body)
-	require.NoError(t, err)
-	require.Equal(t, "operator / base", gjson.GetBytes(result, "input.0.content").String())
-	require.Equal(t, "later", gjson.GetBytes(result, "input.2.content").String())
-	require.False(t, gjson.GetBytes(result, "instructions").Exists())
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.3-astra"} {
+		raw := `{"model":"` + model + `","input":[{"type":"message","role":"developer","content":"base"},{"role":"user","content":"one"},{"role":"developer","content":"later"}]}`
+		var body map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &body))
+		_, err := applyForcedCodexInstructionsTemplate(body, "operator / {{ .ExistingInstructions }}", forcedCodexInstructionsTemplateData{UpstreamModel: model})
+		require.NoError(t, err)
+		result, err := json.Marshal(body)
+		require.NoError(t, err)
+		require.Equal(t, "operator / base", gjson.GetBytes(result, "input.0.content").String())
+		require.Equal(t, "later", gjson.GetBytes(result, "input.2.content").String())
+		require.False(t, gjson.GetBytes(result, "instructions").Exists())
+	}
 }

@@ -88,7 +88,7 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		return "gpt-5.3-codex"
 	case strings.Contains(normalized, "gpt-5.3"):
 		return "gpt-5.3-codex"
-	case strings.Contains(normalized, "codex"):
+	case strings.Contains(normalized, "codex") && !openai.IsGPT62OrLater(normalized):
 		return "gpt-5.3-codex"
 	case strings.Contains(normalized, "gpt-5"):
 		return "gpt-5.4"

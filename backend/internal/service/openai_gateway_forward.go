@@ -411,7 +411,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	instructions := gjson.GetBytes(body, "instructions")
 	instructionsEmpty := !instructions.Exists() || instructions.Type != gjson.String || strings.TrimSpace(instructions.String()) == ""
-	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses && openai.GPT62ModelID(upstreamModel) == "" {
+	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses && !openai.IsGPT62OrLater(upstreamModel) {
 		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
 	}
 	if billingModel != requestedModel {
@@ -545,7 +545,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			markDecodedModified()
 		} else {
 			if !isCompactRequest && wsDecision.Transport == OpenAIUpstreamTransportHTTPSSE &&
-				prefixOpenCodeGPT62Instructions(decoded, upstreamModel, c.GetHeader("User-Agent")) {
+				prefixOpenCodeReplayInstructions(decoded, upstreamModel, c.GetHeader("User-Agent")) {
 				markDecodedModified()
 			}
 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
