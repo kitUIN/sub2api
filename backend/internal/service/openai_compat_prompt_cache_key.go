@@ -15,7 +15,7 @@ const compatPromptCacheKeyPrefix = "compat_cc_"
 func shouldAutoInjectPromptCacheKeyForCompat(model string) bool {
 	trimmed := strings.TrimSpace(strings.ToLower(model))
 	canonical := canonicalizeOpenAIModelAliasSpelling(trimmed)
-	// GPT-6 Sol/Luna and GPT-6.1 Sol/Terra share the supported Responses cache identity contract.
+	// GPT-6.2 and later share the Responses cache identity contract even before catalog registration.
 	if openai.IsGPT62OrLater(canonical) || canonical == "gpt-6" || canonical == "gpt-6-astra" || openai.IsGPT6SolOrLunaModelSpelling(canonical) || openai.IsGPT61SolModelSpelling(canonical) || openai.IsGPT61TerraModelSpelling(canonical) {
 		return true
 	}
