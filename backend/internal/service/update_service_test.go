@@ -28,25 +28,56 @@ func (s *updateServiceCacheStub) SetUpdateInfo(_ context.Context, data string, _
 }
 
 type updateServiceGitHubClientStub struct {
+	latestRepo     string
+	recentRepo     string
+	downloadURL    string
+	checksumURL    string
 	release        *GitHubRelease
 	recentReleases []*GitHubRelease
 	recentErr      error
 }
 
-func (s *updateServiceGitHubClientStub) FetchLatestRelease(context.Context, string) (*GitHubRelease, error) {
+func (s *updateServiceGitHubClientStub) FetchLatestRelease(_ context.Context, repo string) (*GitHubRelease, error) {
+	s.latestRepo = repo
 	return s.release, nil
 }
 
-func (s *updateServiceGitHubClientStub) FetchRecentReleases(context.Context, string, int) ([]*GitHubRelease, error) {
+func (s *updateServiceGitHubClientStub) FetchRecentReleases(_ context.Context, repo string, _ int) ([]*GitHubRelease, error) {
+	s.recentRepo = repo
 	return s.recentReleases, s.recentErr
 }
 
-func (s *updateServiceGitHubClientStub) DownloadFile(context.Context, string, string, int64) error {
-	panic("DownloadFile should not be called when no update is available")
+func (s *updateServiceGitHubClientStub) DownloadFile(_ context.Context, url, _ string, _ int64) error {
+	s.downloadURL = url
+	return nil
 }
 
-func (s *updateServiceGitHubClientStub) FetchChecksumFile(context.Context, string) ([]byte, error) {
-	panic("FetchChecksumFile should not be called when no update is available")
+func (s *updateServiceGitHubClientStub) FetchChecksumFile(_ context.Context, url string) ([]byte, error) {
+	s.checksumURL = url
+	return nil, errors.New("stop before installation")
+}
+
+func TestUpdateServiceReleaseSource(t *testing.T) {
+	const repo = "kitUIN/sub2api"
+	const baseURL = "https://github.com/" + repo + "/releases/download/v1.2.3/"
+	client := &updateServiceGitHubClientStub{}
+	svc := NewUpdateService(&updateServiceCacheStub{}, client, "1.2.2", "release")
+	archive := "sub2api_1.2.3_" + svc.getArchiveName() + ".tar.gz"
+	client.release = &GitHubRelease{TagName: "v1.2.3", Assets: []GitHubAsset{
+		{Name: archive, BrowserDownloadURL: baseURL + archive},
+		{Name: "checksums.txt", BrowserDownloadURL: baseURL + "checksums.txt"},
+	}}
+
+	ctx := context.Background()
+	err := svc.PerformUpdate(ctx)
+	require.ErrorContains(t, err, "stop before installation")
+	require.Equal(t, repo, client.latestRepo)
+	require.Equal(t, baseURL+archive, client.downloadURL)
+	require.Equal(t, baseURL+"checksums.txt", client.checksumURL)
+
+	_, err = svc.ListRollbackVersions(ctx)
+	require.NoError(t, err)
+	require.Equal(t, repo, client.recentRepo)
 }
 
 func TestUpdateServicePerformUpdateNoUpdateReturnsSentinel(t *testing.T) {
