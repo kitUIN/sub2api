@@ -3,11 +3,19 @@ import { flushPromises, mount } from '@vue/test-utils'
 import OpenAIQuotaResetCell from '../OpenAIQuotaResetCell.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import type { Account } from '@/types'
-import { refreshOpenAIQuota, resetOpenAIQuota, type OpenAIQuotaRefreshResult } from '@/api/admin/accounts'
+import {
+  cancelOpenAIQuotaReset,
+  refreshOpenAIQuota,
+  resetOpenAIQuota,
+  scheduleOpenAIQuotaReset,
+  type OpenAIQuotaRefreshResult
+} from '@/api/admin/accounts'
 
 vi.mock('@/api/admin/accounts', () => ({
   refreshOpenAIQuota: vi.fn(),
   resetOpenAIQuota: vi.fn(),
+  scheduleOpenAIQuotaReset: vi.fn(),
+  cancelOpenAIQuotaReset: vi.fn(),
   refreshOpenAIReferrals: vi.fn(),
   sendOpenAIReferralInvite: vi.fn(),
 }))
@@ -470,6 +478,83 @@ describe('OpenAIQuotaResetCell 自动用卡运行态', () => {
     })
     const wrapper = mount(OpenAIQuotaResetCell, { props: { account } })
     expect(wrapper.find('[data-testid="auto-reset-credit-state"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+
+describe('OpenAIQuotaResetCell 定时用卡', () => {
+  const pending = {
+    id: 'schedule-1', status: 'pending' as const,
+    scheduled_at: new Date(2099, 11, 13, 6, 0, 17).toISOString()
+  }
+  const mountCell = (overrides: Partial<Account> = {}) => mount(OpenAIQuotaResetCell, {
+    props: { account: makeAccount(overrides) },
+    global: { stubs: { teleport: true } }
+  })
+  const open = '[data-testid="schedule-reset"]'
+  const save = '[data-testid="save-schedule"]'
+  const input = 'input[type="datetime-local"]'
+
+  beforeEach(() => {
+    vi.mocked(scheduleOpenAIQuotaReset).mockReset()
+    vi.mocked(cancelOpenAIQuotaReset).mockReset()
+  })
+
+  it('按本地时区提交到秒的一次性预约，保存时不立即用卡', async () => {
+    vi.mocked(scheduleOpenAIQuotaReset).mockResolvedValue(pending)
+    const wrapper = mountCell()
+    await wrapper.get(open).trigger('click')
+    expect(wrapper.get(input).attributes('step')).toBe('1')
+    await wrapper.get(input).setValue('2099-12-13T06:00:17')
+    await wrapper.get(save).trigger('click')
+    await flushPromises()
+    expect(scheduleOpenAIQuotaReset).toHaveBeenCalledWith(1, pending.scheduled_at, undefined)
+    expect(resetOpenAIQuota).not.toHaveBeenCalled()
+    expect(wrapper.emitted('account-updated')?.[0][0]).toMatchObject({ id: 1, openai_reset_schedule: pending })
+    wrapper.unmount()
+  })
+
+  it('拒绝过去的时间，并允许修改已预约时间的整分值', async () => {
+    const wrapper = mountCell({ openai_reset_schedule: pending })
+    expect(wrapper.get(open).text()).toContain('12-13 06:00:17')
+    await wrapper.get(open).trigger('click')
+    await wrapper.get(input).setValue('2020-01-01T06:00')
+    await wrapper.get(save).trigger('click')
+    expect(wrapper.get('[role="alert"]').text()).toContain('schedule.invalid')
+    expect(scheduleOpenAIQuotaReset).not.toHaveBeenCalled()
+    const at = new Date(2099, 11, 14, 6).toISOString()
+    vi.mocked(scheduleOpenAIQuotaReset).mockResolvedValue({ ...pending, scheduled_at: at })
+    await wrapper.get(input).setValue('2099-12-14T06:00')
+    await wrapper.get(save).trigger('click')
+    await flushPromises()
+    expect(scheduleOpenAIQuotaReset).toHaveBeenCalledWith(1, at, pending.id)
+    wrapper.unmount()
+  })
+
+  it('账号停用后仍能取消，且只取消当前版本', async () => {
+    const wrapper = mountCell({ openai_reset_schedule: pending, status: 'inactive' })
+    await wrapper.get(open).trigger('click')
+    expect(wrapper.find(save).exists()).toBe(false)
+    await wrapper.get('[data-testid="cancel-schedule"]').trigger('click')
+    await flushPromises()
+    expect(cancelOpenAIQuotaReset).toHaveBeenCalledWith(1, pending.id)
+    expect(wrapper.emitted('account-updated')?.[0][0]).toMatchObject({ id: 1, openai_reset_schedule: null })
+    wrapper.unmount()
+  })
+
+  it('影子账号无入口，切换账号或任务开始执行时丢弃旧草稿', async () => {
+    const wrapper = mountCell({ parent_account_id: 100 })
+    expect(wrapper.find(open).exists()).toBe(false)
+    await wrapper.setProps({ account: makeAccount({ openai_reset_schedule: pending }) })
+    await wrapper.get(open).trigger('click')
+    expect(wrapper.find(input).exists()).toBe(true)
+    await wrapper.setProps({ account: makeAccount({ openai_reset_schedule: { ...pending, status: 'running' } }) })
+    expect(wrapper.find(save).exists()).toBe(false)
+    expect(wrapper.get(open).text()).toContain('schedule.status.running')
+    await wrapper.setProps({ account: makeAccount({ id: 3 }) })
+    expect(wrapper.find(input).exists()).toBe(false)
+    expect(wrapper.get(open).text()).not.toContain('running')
     wrapper.unmount()
   })
 })

@@ -1843,6 +1843,32 @@ export default {
         refreshFailed: 'The invitation was sent, but remaining capacity could not be refreshed. Query again.'
       },
       openaiQuotaReset: {
+        schedule: {
+          button: 'Schedule',
+          title: 'Schedule a reset credit',
+          when: 'Run at ({zone})',
+          hint: 'Use the earliest-expiring credit once, regardless of usage. You can close this page. If more than 5 minutes late, the server will skip the reset.',
+          manualWarning: 'Resetting now will not cancel the scheduled reset. It may use another credit later.',
+          autoWarning: 'Auto-reset is enabled. Scheduling does not reserve a credit; reaching a threshold can still use one.',
+          expiryWarning: 'All displayed credits will expire by the selected time.',
+          invalid: 'Choose a valid future time to the nearest second.',
+          inactive: 'The account must be active and unexpired at the scheduled time.',
+          changed: 'The schedule changed or already started. Refresh the account to check.',
+          save: 'Schedule reset',
+          cancel: 'Cancel reset',
+          edit: 'Reschedule',
+          verify: 'Check remaining credits before trying again. The server will not retry automatically.',
+          warning: 'Reset completed; check account state',
+          status: {
+            pending: 'Scheduled',
+            running: 'Resetting',
+            success: 'Scheduled reset completed',
+            failed: 'Scheduled reset failed',
+            no_credit: 'No credit at scheduled time',
+            unknown: 'Reset unconfirmed',
+            missed: 'Scheduled reset missed'
+          }
+        },
         count: 'Resets',
         points: 'Points',
         pointsUnlimited: 'Unlimited',

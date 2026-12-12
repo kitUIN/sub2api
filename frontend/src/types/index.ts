@@ -1277,8 +1277,17 @@ export interface GrokModelDiagnostics {
   mappings: GrokModelDiagnosticItem[]
 }
 
+export interface OpenAIResetSchedule {
+  id: string
+  scheduled_at: string
+  status: 'pending' | 'running' | 'success' | 'no_credit' | 'failed' | 'unknown' | 'missed'
+  finished_at?: string
+  error_code?: string
+}
+
 export interface Account {
   id: number
+  openai_reset_schedule?: OpenAIResetSchedule | null
   name: string
   notes?: string | null
   platform: AccountPlatform

@@ -49,6 +49,7 @@ func NewOAuthHandler(oauthService *service.OAuthService) *OAuthHandler {
 
 // AccountHandler handles admin account management
 type AccountHandler struct {
+	resetScheduler          *service.OpenAIQuotaAutoResetService
 	claudeResetCredits      claudeResetReader
 	adminService            service.AdminService
 	oauthService            *service.OAuthService
@@ -201,10 +202,11 @@ type CheckMixedChannelRequest struct {
 // AccountWithConcurrency extends Account with real-time concurrency info
 type AccountWithConcurrency struct {
 	*dto.Account
-	simpleMode         bool                         `json:"-"`
-	CurrentConcurrency int                          `json:"current_concurrency"`
-	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
-	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
+	ResetSchedule      *service.OpenAIQuotaResetSchedule `json:"openai_reset_schedule,omitempty"`
+	simpleMode         bool                              `json:"-"`
+	CurrentConcurrency int                               `json:"current_concurrency"`
+	SchedulerScore     *AccountSchedulerScore            `json:"scheduler_score,omitempty"`
+	SchedulerScores    []AccountSchedulerGroupScore      `json:"scheduler_scores,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
 	CurrentWindowCost *float64 `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int     `json:"active_sessions,omitempty"`     // 当前活跃会话数
@@ -216,12 +218,13 @@ type AccountWithConcurrency struct {
 // so groups/account_groups never appear in the list payload.
 type AccountListItemWithConcurrency struct {
 	*dto.AccountListItem
-	CurrentConcurrency int                          `json:"current_concurrency"`
-	SchedulerScore     *AccountSchedulerScore       `json:"scheduler_score,omitempty"`
-	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
-	CurrentWindowCost  *float64                     `json:"current_window_cost,omitempty"`
-	ActiveSessions     *int                         `json:"active_sessions,omitempty"`
-	CurrentRPM         *int                         `json:"current_rpm,omitempty"`
+	ResetSchedule      *service.OpenAIQuotaResetSchedule `json:"openai_reset_schedule,omitempty"`
+	CurrentConcurrency int                               `json:"current_concurrency"`
+	SchedulerScore     *AccountSchedulerScore            `json:"scheduler_score,omitempty"`
+	SchedulerScores    []AccountSchedulerGroupScore      `json:"scheduler_scores,omitempty"`
+	CurrentWindowCost  *float64                          `json:"current_window_cost,omitempty"`
+	ActiveSessions     *int                              `json:"active_sessions,omitempty"`
+	CurrentRPM         *int                              `json:"current_rpm,omitempty"`
 }
 
 type simpleModeGroupReference struct {
@@ -722,6 +725,14 @@ func (h *AccountHandler) List(c *gin.Context) {
 			break
 		}
 	}
+	var resetSchedules map[int64]*service.OpenAIQuotaResetSchedule
+	if h.resetScheduler != nil && pageHasOpenAIAccounts {
+		resetSchedules, err = h.resetScheduler.ListResetSchedules(c.Request.Context(), accountIDs)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 	if includeSchedulerScore && pageHasOpenAIAccounts {
 		schedulerFilterPool := h.listAccountSchedulerScoreFilterPool(c.Request.Context(), platform, accountType, status, search, groupID, privacyMode)
 		schedulerScores, schedulerGroupScores = h.buildOpenAIAccountSchedulerScores(c.Request.Context(), accounts, schedulerFilterPool)
@@ -812,6 +823,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 		item := AccountWithConcurrency{
 			Account:            accountResponse,
+			ResetSchedule:      resetSchedules[acc.ID],
 			simpleMode:         h.isSimpleMode(),
 			CurrentConcurrency: concurrencyCounts[acc.ID],
 			SchedulerScore:     schedulerScores[acc.ID],
@@ -850,6 +862,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 			item := result[i]
 			compact[i] = AccountListItemWithConcurrency{
 				AccountListItem:    dto.AccountListItemFromAccount(item.Account),
+				ResetSchedule:      item.ResetSchedule,
 				CurrentConcurrency: item.CurrentConcurrency,
 				SchedulerScore:     item.SchedulerScore,
 				SchedulerScores:    item.SchedulerScores,
@@ -967,6 +980,14 @@ func (h *AccountHandler) GetByID(c *gin.Context) {
 	}
 
 	result := h.buildAccountResponseWithRuntime(c.Request.Context(), account)
+	if h.resetScheduler != nil && account != nil && account.Platform == service.PlatformOpenAI {
+		schedules, err := h.resetScheduler.ListResetSchedules(c.Request.Context(), []int64{accountID})
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		result.ResetSchedule = schedules[accountID]
+	}
 	if h.accountTestService != nil && account != nil && account.IsGrok() {
 		result.GrokModelDiagnostics = h.accountTestService.GetGrokModelDiagnostics(c.Request.Context(), account)
 	}

@@ -62,6 +62,15 @@
         {{ t('admin.accounts.openaiQuotaReset.reset') }}
       </button>
 
+      <OpenAIResetScheduleButton
+        v-if="!isShadow"
+        :key="account.id"
+        :account="account"
+        :disabled="loading || resetting"
+        :expirations="resetCreditExpirations"
+        @updated="emit('account-updated', { ...account, openai_reset_schedule: $event })"
+      />
+
       <button
         type="button"
         data-testid="codex-credits"
@@ -176,7 +185,11 @@
       danger
       @confirm="confirmReset"
       @cancel="showResetConfirm = false"
-    />
+    >
+      <p v-if="account.openai_reset_schedule?.status === 'pending'" class="text-sm text-amber-600 dark:text-amber-400">
+        {{ t('admin.accounts.openaiQuotaReset.schedule.manualWarning') }}
+      </p>
+    </ConfirmDialog>
   </div>
 </template>
 
@@ -192,6 +205,7 @@ import {
 } from '@/api/admin/accounts'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import OpenAIReferralCell from '@/components/account/OpenAIReferralCell.vue'
+import OpenAIResetScheduleButton from './OpenAIResetScheduleButton.vue'
 
 const props = defineProps<{
   account: Account
@@ -345,7 +359,7 @@ const resetCreditExpirations = computed(() =>
 )
 const primaryResetCreditExpiry = computed(() => resetCreditExpirations.value[0] ?? '')
 const hiddenResetCreditCount = computed(() => Math.max(resetCreditExpirations.value.length - 1, 0))
-const canReset = computed(() => availableResetCount.value > 0 && !isShadow.value)
+const canReset = computed(() => availableResetCount.value > 0 && !isShadow.value && props.account.openai_reset_schedule?.status !== 'running')
 
 const resetCreditDetailsTitle = computed(() =>
   resetCreditExpirations.value
@@ -535,6 +549,22 @@ watch(
     resetting.value = false
     showResetConfirm.value = false
     showResetCreditDetails.value = false
+  }
+)
+
+// A completed scheduled job refreshes the account snapshots on the server.
+watch(
+  () => props.account.openai_reset_schedule?.finished_at,
+  (finishedAt) => {
+    if (!finishedAt) return
+    const schedule = props.account.openai_reset_schedule
+    if (schedule?.status === 'failed' || schedule?.status === 'missed') return
+    const uncertain = schedule?.status === 'unknown' || (schedule?.status === 'success' && schedule.error_code)
+    cachedData.value = uncertain ? null : readCachedResetCredits(props.account)
+    data.value = cachedData.value
+    creditsData.value = readCachedCredits(props.account)
+    resetMessage.value = null
+    resetWarning.value = null
   }
 )
 

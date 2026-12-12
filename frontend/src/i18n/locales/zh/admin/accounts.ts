@@ -609,6 +609,32 @@ export default {
         refreshFailed: '邀请已发送，但剩余次数刷新失败，请重新查询。'
       },
       openaiQuotaReset: {
+        schedule: {
+          button: '定时',
+          title: '定时使用重置卡',
+          when: '执行时间（{zone}）',
+          hint: '到时使用 1 张最早到期的重置卡，不看用量阈值。只执行一次，无需保持页面打开。若延迟超过 5 分钟将跳过。',
+          manualWarning: '此账号已有预约。立即重置不会取消预约，到时可能再消耗 1 张重置卡。',
+          autoWarning: '此账号已开启自动用卡。预约不会预留卡片，达到阈值时仍会自动使用。',
+          expiryWarning: '当前显示的重置卡在预约时间前均会到期。',
+          invalid: '请选择有效的未来时间，精确到秒。',
+          inactive: '执行时账号必须处于启用状态且未过期。',
+          changed: '预约已变更或开始执行，请刷新账号后查看。',
+          save: '确认预约',
+          cancel: '取消预约',
+          edit: '修改时间',
+          verify: '请先查询剩余次数，确认是否已用卡。系统不会自动重试。',
+          warning: '已重置，请核对账号状态',
+          status: {
+            pending: '已预约',
+            running: '定时重置中',
+            success: '定时重置成功',
+            failed: '定时重置失败',
+            no_credit: '定时重置时无可用卡',
+            unknown: '用卡结果待确认',
+            missed: '已错过预约时间'
+          }
+        },
         count: '次数',
         points: '点数',
         pointsUnlimited: '无限',

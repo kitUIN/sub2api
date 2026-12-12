@@ -8,6 +8,7 @@ import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/ty
 import type {
   Account,
   AccountListItem,
+  OpenAIResetSchedule,
   CreateAccountRequest,
   UpdateAccountRequest,
   PaginatedResponse,
@@ -1014,6 +1015,20 @@ export async function resetOpenAIQuota(id: number): Promise<OpenAIQuotaResetResu
   return data
 }
 
+export async function scheduleOpenAIQuotaReset(
+  id: number, scheduledAt: string, previousID?: string
+): Promise<OpenAIResetSchedule> {
+  const { data } = await apiClient.put<OpenAIResetSchedule>(
+    `/admin/openai/accounts/${id}/reset-schedule`,
+    { scheduled_at: scheduledAt, previous_id: previousID }
+  )
+  return data
+}
+
+export async function cancelOpenAIQuotaReset(id: number, revision: string): Promise<void> {
+  await apiClient.delete(`/admin/openai/accounts/${id}/reset-schedule/${revision}`)
+}
+
 export interface SparkShadowCreatePayload {
   name?: string
   priority?: number
@@ -1202,6 +1217,8 @@ export const accountsAPI = {
   revertProxyFallback,
   refreshOpenAIQuota,
   resetOpenAIQuota,
+  scheduleOpenAIQuotaReset,
+  cancelOpenAIQuotaReset,
   createSparkShadow,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,

@@ -1472,6 +1472,8 @@ const inAutoRefreshSilentWindow = () => {
 const shouldReplaceAutoRefreshRow = (current: Account, next: Account) => {
   return (
     current.updated_at !== next.updated_at ||
+    current.openai_reset_schedule?.id !== next.openai_reset_schedule?.id ||
+    current.openai_reset_schedule?.status !== next.openai_reset_schedule?.status ||
     current.current_concurrency !== next.current_concurrency ||
     current.current_window_cost !== next.current_window_cost ||
     current.active_sessions !== next.active_sessions ||
@@ -1523,7 +1525,7 @@ const mergeAccountsIncrementally = (nextRows: Account[]) => {
   }
 }
 
-const refreshAccountsIncrementally = async () => {
+const refreshAccountsIncrementally = async (refreshStats = true) => {
   if (autoRefreshFetching.value) return
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
@@ -1556,13 +1558,26 @@ const refreshAccountsIncrementally = async () => {
     }
     upstreamBillingNow.value = Date.now()
 
-    await refreshTodayStatsBatch()
+    if (refreshStats) await refreshTodayStatsBatch()
   } catch (error) {
     console.error('Auto refresh failed:', error)
   } finally {
     autoRefreshFetching.value = false
   }
 }
+
+// One conditional list refresh for all due rows, even if periodic refresh is off.
+// Only the server redeems credits; this is just to surface the result.
+useIntervalFn(() => {
+  if (document.hidden || loading.value || autoRefreshFetching.value || isAnyModalOpen.value) return
+  const now = Date.now()
+  const due = accounts.value.some(({ openai_reset_schedule: job }) => {
+    if (!job || (job.status !== 'pending' && job.status !== 'running')) return false
+    const age = now - Date.parse(job.scheduled_at)
+    return age >= 0 && age < 8 * 60_000
+  })
+  if (due) void refreshAccountsIncrementally(false)
+}, 5000)
 
 const handleManualRefresh = async () => {
   await Promise.all([load(), loadUpstreamBillingProbeGlobalState()])
@@ -2266,6 +2281,8 @@ const accountMatchesCurrentFilters = (account: Account) => {
 }
 const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Account => ({
   ...updatedAccount,
+  openai_reset_schedule: updatedAccount.openai_reset_schedule === undefined
+    ? oldAccount.openai_reset_schedule : updatedAccount.openai_reset_schedule,
   current_concurrency: updatedAccount.current_concurrency ?? oldAccount.current_concurrency,
   current_window_cost: updatedAccount.current_window_cost ?? oldAccount.current_window_cost,
   active_sessions: updatedAccount.active_sessions ?? oldAccount.active_sessions

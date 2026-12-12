@@ -96,6 +96,7 @@ type OpenAIQuotaAutoResetService struct {
 	audit       *AuditLogService
 	settings    *SettingService
 	leaderLock  LeaderLockCache
+	schedules   OpenAIQuotaResetScheduleRepository
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -144,6 +145,10 @@ func (s *OpenAIQuotaAutoResetService) Start() {
 		}
 		s.wg.Add(1)
 		go s.runScanner()
+		if s.schedules != nil {
+			s.wg.Add(1)
+			go s.runResetSchedules()
+		}
 	})
 }
 
@@ -415,8 +420,6 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		return s.failState(ctx, accountID, failed, infraerrors.Reason(selectErr), selectErr)
 	}
 	creditHash := shortOpenAIAutoResetHash(candidate.ID)
-	stableKey := fmt.Sprintf("oarc:%d:%s:%s", accountID, creditHash, cycleHash)
-	redeemRequestID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(stableKey)).String()
 	resetting := &OpenAIAutoResetCreditState{
 		Status:            OpenAIAutoResetStatusResetting,
 		TriggerWindow:     assessment.triggerWindow,
@@ -428,30 +431,7 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 	if err := s.persistState(ctx, accountID, resetting); err != nil {
 		return err
 	}
-	result, err := s.idempotency.Execute(ctx, IdempotencyExecuteOptions{
-		Scope:          "openai_auto_reset_credit",
-		ActorScope:     fmt.Sprintf("account:%d", accountID),
-		Method:         http.MethodPost,
-		Route:          "/system/openai/reset-credit/auto",
-		IdempotencyKey: stableKey,
-		Payload: map[string]any{
-			"account_id":  accountID,
-			"credit_hash": creditHash,
-			"cycle_hash":  cycleHash,
-		},
-		TTL:        openAIAutoResetAttemptTTL,
-		RequireKey: true,
-	}, func(execCtx context.Context) (any, error) {
-		resetResult, resetErr := s.quota.ResetCreditTargeted(execCtx, accountID, candidate.ID, redeemRequestID)
-		if resetErr != nil {
-			return nil, resetErr
-		}
-		if resetResult == nil {
-			return nil, infraerrors.InternalServer("OPENAI_AUTO_RESET_EMPTY_RESULT", "automatic reset returned an empty result")
-		}
-		// 幂等表只保存脱敏结果，避免上游返回的卡 ID 被持久化到响应体列。
-		return openAIAutoResetConsumeResult{Code: resetResult.Code, WindowsReset: resetResult.WindowsReset}, nil
-	})
+	result, err := s.consumeResetCredit(ctx, accountID, candidate.ID, cycleHash)
 	if err != nil {
 		// 另一个实例已持有同一周期的兑换时保持 resetting，等待下一轮读取同一
 		// 幂等结果；不能把并发冲突误报成上游消费失败，更不能改选下一张卡。
@@ -518,6 +498,37 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		"windows_reset", consumeResult.WindowsReset,
 	)
 	return nil
+}
+
+// 定时和阈值用卡共用同一张卡、同一额度周期的幂等键。
+func (s *OpenAIQuotaAutoResetService) consumeResetCredit(ctx context.Context, accountID int64, creditID, cycleHash string) (*IdempotencyExecuteResult, error) {
+	creditHash := shortOpenAIAutoResetHash(creditID)
+	stableKey := fmt.Sprintf("oarc:%d:%s:%s", accountID, creditHash, cycleHash)
+	redeemRequestID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(stableKey)).String()
+	return s.idempotency.Execute(ctx, IdempotencyExecuteOptions{
+		Scope:          "openai_auto_reset_credit",
+		ActorScope:     fmt.Sprintf("account:%d", accountID),
+		Method:         http.MethodPost,
+		Route:          "/system/openai/reset-credit/auto",
+		IdempotencyKey: stableKey,
+		Payload: map[string]any{
+			"account_id":  accountID,
+			"credit_hash": creditHash,
+			"cycle_hash":  cycleHash,
+		},
+		TTL:        openAIAutoResetAttemptTTL,
+		RequireKey: true,
+	}, func(execCtx context.Context) (any, error) {
+		resetResult, resetErr := s.quota.ResetCreditTargeted(execCtx, accountID, creditID, redeemRequestID)
+		if resetErr != nil {
+			return nil, resetErr
+		}
+		if resetResult == nil {
+			return nil, infraerrors.InternalServer("OPENAI_AUTO_RESET_EMPTY_RESULT", "automatic reset returned an empty result")
+		}
+		// 幂等表只保存脱敏结果，避免上游返回的卡 ID 被持久化到响应体列。
+		return openAIAutoResetConsumeResult{Code: resetResult.Code, WindowsReset: resetResult.WindowsReset}, nil
+	})
 }
 
 type openAIAutoResetConsumeResult struct {
