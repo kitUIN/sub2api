@@ -80,6 +80,14 @@ func TestUpdateServiceReleaseSource(t *testing.T) {
 	require.Equal(t, repo, client.recentRepo)
 }
 
+func TestUpdateServiceForkRevisionOrder(t *testing.T) {
+	require.Equal(t, -1, compareVersions("0.2.28", "v0.2.28-kituin.1"))
+	require.Equal(t, -1, compareVersions("0.2.28-kituin.2", "0.2.28-kituin.10"))
+	require.Equal(t, 1, compareVersions("0.2.29", "0.2.28-kituin.10"))
+	require.Equal(t, 0, compareVersions("0.2.28-kituin.1", "v0.2.28-kituin.1"))
+	require.Equal(t, 0, compareVersions("0.2.28", "0.2.28-rc.1"))
+}
+
 func TestUpdateServicePerformUpdateNoUpdateReturnsSentinel(t *testing.T) {
 	svc := NewUpdateService(
 		&updateServiceCacheStub{},

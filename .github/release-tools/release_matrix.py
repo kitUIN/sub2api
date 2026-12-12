@@ -104,6 +104,9 @@ def generate_config(args):
         data['before'] = {'hooks': []}
         data['builds'] = [{'id': 'sub2api', 'skip': True}]
         data['archives'] = []
+        # Fork revisions are stable releases and must appear in /releases/latest.
+        if re.fullmatch(r'\d+\.\d+\.\d+-kituin\.\d+', os.environ.get('RELEASE_VERSION', '')):
+            data['release']['prerelease'] = 'false'
         extra = [{'glob': 'release-input/sub2api_*.tar.gz'}, {'glob': 'release-input/sub2api_*.zip'}]
         if args.simple:
             data['checksum'] = {'disable': True}

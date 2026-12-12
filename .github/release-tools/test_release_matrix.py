@@ -86,6 +86,14 @@ class ReleaseMatrixTest(unittest.TestCase):
                 else:
                     self.assertEqual(data['checksum']['extra_files'], data['release']['extra_files'])
 
+    def test_fork_revisions_are_stable_releases(self):
+        for version, expected in [('0.2.28-kituin.1', 'false'), ('0.2.28-kituin.2-rc.1', 'auto'),
+                                  ('0.2.28-rc.1', 'auto'), ('0.2.28', 'auto')]:
+            with self.subTest(version=version), patch.dict(os.environ, {'RELEASE_VERSION': version}):
+                release.generate_config(argparse.Namespace(mode='publish', simple=False, output='publisher.yaml'))
+                data = yaml.safe_load(Path('publisher.yaml').read_text())
+                self.assertEqual(data['release']['prerelease'], expected)
+
     def test_collect_and_verify_hash_and_source_binding(self):
         args = self.fixture_artifacts()
         release.verify(args)
