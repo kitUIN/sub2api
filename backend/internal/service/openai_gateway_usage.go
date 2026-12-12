@@ -1137,12 +1137,25 @@ func ParseCodexRateLimitHeaders(headers http.Header) *OpenAICodexUsageSnapshot {
 		return nil
 	}
 
-	// Primary (weekly) limits
+	now := time.Now()
+	if date, err := http.ParseTime(headers.Get("Date")); err == nil && now.Sub(date).Abs() < 5*time.Minute {
+		now = date
+	}
+	parseReset := func(prefix string) *int {
+		if at := parseInt(prefix + "-reset-at"); at != nil {
+			if delay := codexResetDelay(*at, now); delay != nil {
+				return delay
+			}
+		}
+		return parseInt(prefix + "-reset-after-seconds")
+	}
+
+	// Either slot can be weekly; Normalize uses the window lengths.
 	if v := parseFloat("x-codex-primary-used-percent"); v != nil {
 		snapshot.PrimaryUsedPercent = v
 		hasData = true
 	}
-	if v := parseInt("x-codex-primary-reset-after-seconds"); v != nil {
+	if v := parseReset("x-codex-primary"); v != nil {
 		snapshot.PrimaryResetAfterSeconds = v
 		hasData = true
 	}
@@ -1151,12 +1164,12 @@ func ParseCodexRateLimitHeaders(headers http.Header) *OpenAICodexUsageSnapshot {
 		hasData = true
 	}
 
-	// Secondary (5h) limits
+	// Secondary limits
 	if v := parseFloat("x-codex-secondary-used-percent"); v != nil {
 		snapshot.SecondaryUsedPercent = v
 		hasData = true
 	}
-	if v := parseInt("x-codex-secondary-reset-after-seconds"); v != nil {
+	if v := parseReset("x-codex-secondary"); v != nil {
 		snapshot.SecondaryResetAfterSeconds = v
 		hasData = true
 	}
@@ -1175,12 +1188,18 @@ func ParseCodexRateLimitHeaders(headers http.Header) *OpenAICodexUsageSnapshot {
 		return nil
 	}
 
-	now := time.Now()
-	if date, err := http.ParseTime(headers.Get("Date")); err == nil && now.Sub(date).Abs() < 5*time.Minute {
-		now = date
-	}
 	snapshot.UpdatedAt = now.Format(time.RFC3339)
 	return snapshot
+}
+
+// Absolute reset times in Codex events and headers are Unix seconds. Do not
+// mistake milliseconds or a stale timestamp for a new weekly window.
+func codexResetDelay(at int, now time.Time) *int {
+	if int64(at) <= now.Unix() || int64(at) > now.Add(8*24*time.Hour).Unix() {
+		return nil
+	}
+	delay := at - int(now.Unix())
+	return &delay
 }
 
 func codexSnapshotBaseTime(snapshot *OpenAICodexUsageSnapshot, fallback time.Time) time.Time {
@@ -1272,6 +1291,10 @@ func buildCodexUsageExtraUpdates(snapshot *OpenAICodexUsageSnapshot, fallbackNow
 	return updates
 }
 
+func usesCodexUsageSnapshot(a *Account) bool {
+	return a.IsOpenAIOAuthLike() || (a.Platform == "" && a.UsesOpenAICodexProtocol())
+}
+
 // doModelUpstream observes the quota before any JSON/SSE output. Do not re-parse
 // a relative countdown at the end of a long-running stream.
 func (s *OpenAIGatewayService) doModelUpstream(c *gin.Context, req *http.Request, proxyURL string, a *Account) (*http.Response, error) {
@@ -1280,7 +1303,7 @@ func (s *OpenAIGatewayService) doModelUpstream(c *gin.Context, req *http.Request
 		setAccountUsageHeaders(c, nil, "")
 		return resp, err
 	}
-	if a.IsOpenAIOAuthLike() || (a.Platform == "" && a.UsesOpenAICodexProtocol()) {
+	if usesCodexUsageSnapshot(a) {
 		s.observeCodexResponse(req.Context(), c, a, resp.Header, resp.StatusCode < 400)
 	} else {
 		setModelUsageHeaders(c, a, resp.Header)
@@ -1289,18 +1312,37 @@ func (s *OpenAIGatewayService) doModelUpstream(c *gin.Context, req *http.Request
 }
 
 func (s *OpenAIGatewayService) observeCodexResponse(ctx context.Context, c *gin.Context, a *Account, headers http.Header, persist bool) {
+	id, _, _ := s.recordCodexSnapshot(ctx, a, ParseCodexRateLimitHeaders(headers), persist)
+	setAccountUsageHeaders(c, a, id)
+}
+
+// HTTP requests and WebSocket turns must use the same reset detector and CAS.
+// Long-lived relays also retain the observed values in their private snapshot.
+func (s *OpenAIGatewayService) recordCodexSnapshot(ctx context.Context, a *Account, snapshot *OpenAICodexUsageSnapshot, persist bool) (string, map[string]any, error) {
 	now := time.Now()
 	// A Spark shadow's own weekly window comes exclusively from /wham/usage.
-	if a.IsShadow() {
-		setAccountUsageHeaders(c, a, codexWeeklyID(a, now))
-		return
+	if a.IsShadow() || snapshot == nil {
+		return codexWeeklyID(a, now), nil, nil
 	}
-	updates := buildCodexUsageExtraUpdates(ParseCodexRateLimitHeaders(headers), now)
+	updates := buildCodexUsageExtraUpdates(snapshot, now)
 	id, changed := observeCodexWeek(a, updates, now)
-	setAccountUsageHeaders(c, a, id)
-	if persist && len(updates) > 0 {
-		s.persistCodexUpdates(WithExpectedCodexWeek(ctx, a), a.ID, updates, changed)
+	// Partial snapshots (e.g. only 5h) must not re-anchor an old relative
+	// countdown at the new codex_usage_updated_at timestamp.
+	for _, window := range []string{"5h", "7d"} {
+		key := "codex_" + window + "_reset_at"
+		if updates[key] == nil && a.Extra[key] == nil {
+			if end, ok := openAICodexWindowResetAt(a.Extra, window); ok {
+				updates[key] = end.Format(time.RFC3339)
+			}
+		}
 	}
+	var err error
+	if persist {
+		// Pin a legacy ID synchronously before another frame can use it as the CAS key.
+		pin := updates[CodexWeeklyWindowKey] != nil && storedCodexWeek(a) == ""
+		err = s.persistCodexUpdates(WithExpectedCodexWeek(ctx, a), a.ID, updates, changed || pin)
+	}
+	return id, updates, err
 }
 
 // updateCodexUsageSnapshot saves the Codex usage snapshot to account's Extra field
@@ -1312,29 +1354,31 @@ func (s *OpenAIGatewayService) updateCodexUsageSnapshot(ctx context.Context, acc
 	if snapshot == nil {
 		return
 	}
-	s.persistCodexUpdates(ctx, accountID, buildCodexUsageExtraUpdates(snapshot, time.Now()), false)
+	_ = s.persistCodexUpdates(ctx, accountID, buildCodexUsageExtraUpdates(snapshot, time.Now()), false)
 }
 
-func (s *OpenAIGatewayService) persistCodexUpdates(ctx context.Context, accountID int64, updates map[string]any, changed bool) {
+func (s *OpenAIGatewayService) persistCodexUpdates(ctx context.Context, accountID int64, updates map[string]any, changed bool) error {
 	if s == nil || s.accountRepo == nil || len(updates) == 0 {
-		return
+		return nil
 	}
 	if !s.getCodexSnapshotThrottle().Allow(accountID, time.Now()) && !changed {
-		return
+		return nil
 	}
-	write := func() {
+	write := func() error {
 		updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err == nil {
+		err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates)
+		if err == nil {
 			notifyOpenAIAutoReset(accountID)
 		}
+		return err
 	}
 	// A subsequent batch read must see a newly announced cycle immediately.
 	if changed {
-		write()
-	} else {
-		go write()
+		return write()
 	}
+	go write()
+	return nil
 }
 
 func (s *OpenAIGatewayService) UpdateCodexUsageSnapshotFromHeaders(ctx context.Context, accountID int64, headers http.Header) {

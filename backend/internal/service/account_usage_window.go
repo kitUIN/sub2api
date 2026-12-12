@@ -138,6 +138,10 @@ func setAccountUsageHeaders(c *gin.Context, a *Account, windowID string) {
 }
 
 func setModelUsageHeaders(c *gin.Context, a *Account, headers http.Header) {
+	setAccountUsageHeaders(c, a, modelWeeklyID(a, headers))
+}
+
+func modelWeeklyID(a *Account, headers http.Header) string {
 	var end time.Time
 	switch a.Platform {
 	case PlatformAnthropic:
@@ -151,7 +155,7 @@ func setModelUsageHeaders(c *gin.Context, a *Account, headers http.Header) {
 			end, _ = parseTime(billing.PeriodEnd)
 		}
 	}
-	setAccountUsageHeaders(c, a, weeklyIDForEnd(a.ID, end, time.Now()))
+	return weeklyIDForEnd(a.ID, end, time.Now())
 }
 
 func (u *UsageInfo) setWeeklyID(accountID int64) {

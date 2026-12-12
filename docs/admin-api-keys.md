@@ -44,7 +44,7 @@
 
 `openai.tokens.refresh` 是独立的**全站权限**：仅刷新调用方提交的 OpenAI 令牌并返回新令牌，不读取服务器已有账户凭证。指定代理必须存在、启用且未过期；无效代理不会静默回退为直连。它与 `accounts.refresh`（刷新已保存的授权账户凭证）不同。
 
-账户列表接受 `group` 筛选，省略或 `group=` 表示不指定分组，`-1` 表示未分组；筛选不会扩大授权范围。分页返回 `items/total/page/page_size/pages`。周额度是当前快照（`codex_usage_updated_at`、`codex_7d_used_percent`、`codex_7d_reset_at`），不是历史事件记录；缺失不伪装为零用量。
+账户列表接受 `group` 筛选，省略或 `group=` 表示不指定分组，`-1` 表示未分组；筛选不会扩大授权范围。分页返回 `items/total/page/page_size/pages`。周额度是当前快照（`codex_usage_updated_at`、`codex_7d_used_percent`、`codex_7d_reset_at`），不是历史事件记录；缺失不伪装为零用量。批量查询的 `seven_day.window_id` 可与模型响应头或 WebSocket 事件对应，详见[账号 ID 与 7d 额度周期](ACCOUNT_7D_WINDOW.md)。
 
 批量查询一次接受 1 至 100 个账户 ID，先验证所有账户范围，再读取统计、缓存或访问上游。混入未授权账户时整批拒绝。受限 OpenAI 额度刷新只调用额度查询接口，不发送模型探测请求。只读额度权限不授权消耗重置次数、发送邀请或恢复账户状态及调度。影子账户借用母账户凭证时，母账户也必须有对应操作权限。重置或发送邀请后的响应仍分别检查额度或邀请读取权限，身份信息另行验权；响应不会返回完整凭证、任意 `extra` 或原始上游错误。
 

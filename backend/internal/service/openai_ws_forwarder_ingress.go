@@ -1120,6 +1120,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return lease, nil
 	}
 
+	wsUsage := s.newOpenAIWSUsage(ctx, account, false, nil)
+	var observedLease *openAIWSConnLease
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
@@ -1127,6 +1129,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return nil, errors.New("upstream websocket lease is nil")
 		}
 		turnStart := time.Now()
+		if turn > 1 {
+			wsUsage.refresh(ctx, false)
+		}
+		// A session can retain a single fresh lease across multiple turns.
+		// Reused leases and already observed handshakes have stale countdowns.
+		if lease != observedLease && !lease.Reused() && wsUsage.codex {
+			wsUsage.observe(ctx, ParseCodexRateLimitHeaders(lease.HandshakeHeaders()))
+			observedLease = lease
+		}
 		wroteDownstream := false
 		upstreamPayload := payload
 		if account.UsesOpenAICodexProtocol() {
@@ -1202,6 +1213,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
+			wsUsage.observeEvent(ctx, eventType, upstreamMessage)
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
 			if responseID == "" && eventResponseID != "" {
 				responseID = eventResponseID
@@ -1363,7 +1375,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// markOpenAIWSClientVisibleFailure 与 handleOpenAIWSTerminalTransientFailure
 				// 仍要按未改写的原始 payload 判定账号状态，这正是
 				// sanitizeOpenAICapacityShedErrorCodeForClient 注释里写明的前提。
-				clientMessage := upstreamMessage
+				clientMessage := wsUsage.clientEvent(eventType, upstreamMessage)
 				if eventType == "error" || eventType == "response.failed" {
 					if rewritten, changed := sanitizeOpenAICapacityShedErrorCodeForClient(clientMessage); changed {
 						clientMessage = rewritten

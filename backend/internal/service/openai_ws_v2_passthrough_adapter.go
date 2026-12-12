@@ -26,10 +26,10 @@ type openAIWSClientFrameConn struct {
 	interTurnIdleTimeout time.Duration
 	interTurnStarted     chan struct{}
 	waitingForNextTurn   atomic.Bool
-	// The relay observes upstream payloads, while clients must keep seeing the
-	// model identifier they supplied for the current turn.
-	restoreResponseModel func([]byte) []byte
-	restoreToolNames     func([]byte) []byte
+	// Add attribution and restore the requested model only on the client copy.
+	// The relay must observe the original upstream payload.
+	prepareClientResponse func([]byte) []byte
+	restoreToolNames      func([]byte) []byte
 	// Upstream reports its own catalog ETag; clients compare it with the ETag
 	// of the manifest the gateway served them.
 	rewriteModelsETag func([]byte) []byte
@@ -651,8 +651,8 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(payload); ok {
 			payload = stripped
 		}
-		if c.restoreResponseModel != nil {
-			payload = c.restoreResponseModel(payload)
+		if c.prepareClientResponse != nil {
+			payload = c.prepareClientResponse(payload)
 		}
 		if c.restoreToolNames != nil {
 			payload = c.restoreToolNames(payload)
@@ -967,13 +967,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	completedTurns := atomic.Int32{}
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
+	wsUsage := s.newOpenAIWSUsage(ctx, account, false, handshakeHeaders)
+	// Only the upstream reader owns wsUsage. The client reader signals a new
+	// accepted turn without mutating the snapshot being sent downstream.
+	var refreshUsage atomic.Bool
 	clientFrameConn := &openAIWSClientFrameConn{
 		conn:                 clientConn,
 		controlCtx:           ctx,
 		interTurnIdleTimeout: s.openAIWSIngressInterTurnIdleTimeout(),
 		interTurnStarted:     make(chan struct{}, 1),
-		restoreResponseModel: func(payload []byte) []byte {
+		prepareClientResponse: func(payload []byte) []byte {
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+			payload = wsUsage.clientEvent(eventType, payload)
 			if !openAIWSEventMayContainModel(eventType) {
 				return payload
 			}
@@ -1139,6 +1144,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				SetOpsUpstreamModel(c, actualModel)
 				responseCreateAtCopy := responseCreateAt
 				acceptedTurnStartedAt.Store(&responseCreateAtCopy)
+				refreshUsage.Store(true)
 				acceptedTurn = true
 			}
 			return out, blocked, policyErr
@@ -1304,6 +1310,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					return nil
 				}
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				if refreshUsage.Load() && refreshUsage.Swap(false) {
+					wsUsage.refresh(ctx, false)
+				}
+				wsUsage.observeEvent(ctx, eventType, payload)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}

@@ -312,11 +312,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 
 	// A pooled connection's handshake countdown belongs to an earlier request.
-	if account.IsOpenAIOAuthLike() && !lease.Reused() {
-		s.observeCodexResponse(ctx, c, account, lease.HandshakeHeaders(), true)
-	} else {
-		setAccountUsageHeaders(c, account, codexWeeklyID(account, time.Now()))
+	var quotaHeaders http.Header
+	if !lease.Reused() {
+		quotaHeaders = lease.HandshakeHeaders()
 	}
+	wsUsage := s.newOpenAIWSUsage(ctx, account, false, quotaHeaders)
+	setAccountUsageHeaders(c, account, wsUsage.windowID)
 	handshakeTurnState := strings.TrimSpace(lease.HandshakeHeader(openAIWSTurnStateHeader))
 	logOpenAIWSModeDebug(
 		"handshake account_id=%d conn_id=%s has_turn_state=%v turn_state_len=%d",
@@ -621,6 +622,11 @@ readLoop:
 		eventType, eventResponseID, responseField := parseOpenAIWSEventEnvelope(message)
 		if eventType == "" {
 			continue
+		}
+		if eventType == "codex.rate_limits" {
+			wsUsage.observeEvent(ctx, eventType, message)
+			// This is an HTTP client. Only headers not yet committed can change.
+			setAccountUsageHeaders(c, account, wsUsage.windowID)
 		}
 		responseModelObserver.ObserveOpenAI(message, eventType)
 		eventCount++
