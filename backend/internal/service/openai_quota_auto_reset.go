@@ -337,7 +337,7 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 	if err != nil || usage == nil {
 		return s.failState(ctx, accountID, checking, "RESET_CREDIT_QUERY_FAILED", err)
 	}
-	if err := s.persistFreshUsage(ctx, accountID, usage, now); err != nil {
+	if err := s.persistFreshUsage(ctx, account, usage, now); err != nil {
 		return s.failState(ctx, accountID, checking, "USAGE_SNAPSHOT_WRITE_FAILED", err)
 	}
 	if usage.RateLimitResetCredits == nil {
@@ -601,6 +601,9 @@ func buildOpenAIAutoResetUsageUpdates(usage *OpenAIQuotaUsage, now time.Time) ma
 		}
 		used := window.UsedPercent
 		resetAfter := int(window.ResetAfterSeconds)
+		if window.ResetAt > 0 {
+			resetAfter = int(window.ResetAt - now.Unix())
+		}
 		windowMinutes := int(window.LimitWindowSeconds / 60)
 		if primary {
 			snapshot.PrimaryUsedPercent = &used
@@ -617,10 +620,12 @@ func buildOpenAIAutoResetUsageUpdates(usage *OpenAIQuotaUsage, now time.Time) ma
 	return buildCodexUsageExtraUpdates(snapshot, now)
 }
 
-func (s *OpenAIQuotaAutoResetService) persistFreshUsage(ctx context.Context, accountID int64, usage *OpenAIQuotaUsage, now time.Time) error {
+func (s *OpenAIQuotaAutoResetService) persistFreshUsage(ctx context.Context, account *Account, usage *OpenAIQuotaUsage, now time.Time) error {
+	accountID := account.ID
 	updates := buildOpenAIAutoResetUsageUpdates(usage, now)
 	if len(updates) > 0 {
-		if err := s.accountRepo.UpdateExtra(ctx, accountID, updates); err != nil {
+		observeCodexWeek(account, updates, now)
+		if err := s.accountRepo.UpdateExtra(WithExpectedCodexWeek(ctx, account), accountID, updates); err != nil {
 			return err
 		}
 	}

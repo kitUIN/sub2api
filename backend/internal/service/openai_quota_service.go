@@ -276,6 +276,14 @@ func (s *OpenAIQuotaService) CachePostResetSnapshot(ctx context.Context, account
 		return s.cacheResetCreditsSnapshot(ctx, accountID, nil, nil)
 	}
 	updates := buildOpenAIAutoResetUsageUpdates(usage, time.Now())
+	if hasOpenAIQuotaObservation(updates) {
+		account, err := s.accountRepo.GetByID(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		observeCodexWeek(account, updates, time.Now())
+		ctx = WithExpectedCodexWeek(ctx, account)
+	}
 	if updates == nil {
 		updates = make(map[string]any)
 	}
@@ -450,6 +458,18 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 		break
 	}
 
+	// A single reset may only concern the short window. For that case rely
+	// on the post-reset observation. Two windows include the weekly one.
+	if payload.WindowsReset >= 2 && !strings.EqualFold(strings.TrimSpace(payload.Code), "no_credit") {
+		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if err := s.accountRepo.UpdateExtra(writeCtx, accountID, map[string]any{
+			CodexWeeklyWindowKey:       weeklyID(accountID, "redeem:"+redeemRequestID),
+			CodexWeeklyResetPendingKey: true,
+		}); err != nil {
+			slog.Warn("openai_quota_reset_week_failed", "account_id", accountID, "error", err)
+		}
+	}
 	slog.Info("openai_quota_reset_success",
 		"account_id", accountID,
 		"code", payload.Code,

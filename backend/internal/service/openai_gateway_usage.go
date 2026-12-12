@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
 
@@ -1174,7 +1175,11 @@ func ParseCodexRateLimitHeaders(headers http.Header) *OpenAICodexUsageSnapshot {
 		return nil
 	}
 
-	snapshot.UpdatedAt = time.Now().Format(time.RFC3339)
+	now := time.Now()
+	if date, err := http.ParseTime(headers.Get("Date")); err == nil && now.Sub(date).Abs() < 5*time.Minute {
+		now = date
+	}
+	snapshot.UpdatedAt = now.Format(time.RFC3339)
 	return snapshot
 }
 
@@ -1267,6 +1272,37 @@ func buildCodexUsageExtraUpdates(snapshot *OpenAICodexUsageSnapshot, fallbackNow
 	return updates
 }
 
+// doModelUpstream observes the quota before any JSON/SSE output. Do not re-parse
+// a relative countdown at the end of a long-running stream.
+func (s *OpenAIGatewayService) doModelUpstream(c *gin.Context, req *http.Request, proxyURL string, a *Account) (*http.Response, error) {
+	resp, err := s.doOpenAIUpstream(req, proxyURL, a)
+	if err != nil || resp == nil {
+		setAccountUsageHeaders(c, nil, "")
+		return resp, err
+	}
+	if a.IsOpenAIOAuthLike() || (a.Platform == "" && a.UsesOpenAICodexProtocol()) {
+		s.observeCodexResponse(req.Context(), c, a, resp.Header, resp.StatusCode < 400)
+	} else {
+		setModelUsageHeaders(c, a, resp.Header)
+	}
+	return resp, nil
+}
+
+func (s *OpenAIGatewayService) observeCodexResponse(ctx context.Context, c *gin.Context, a *Account, headers http.Header, persist bool) {
+	now := time.Now()
+	// A Spark shadow's own weekly window comes exclusively from /wham/usage.
+	if a.IsShadow() {
+		setAccountUsageHeaders(c, a, codexWeeklyID(a, now))
+		return
+	}
+	updates := buildCodexUsageExtraUpdates(ParseCodexRateLimitHeaders(headers), now)
+	id, changed := observeCodexWeek(a, updates, now)
+	setAccountUsageHeaders(c, a, id)
+	if persist && len(updates) > 0 {
+		s.persistCodexUpdates(WithExpectedCodexWeek(ctx, a), a.ID, updates, changed)
+	}
+}
+
 // updateCodexUsageSnapshot saves the Codex usage snapshot to account's Extra field
 // updateCodexUsageSnapshot 把 /responses 的 x-codex-* 全局头快照写入账号 codex_* Extra。
 // ⚠️ 调用方必须排除 spark 影子账号(account.IsShadow()):影子的 codex_* 仅由 QueryUsage
@@ -1276,26 +1312,29 @@ func (s *OpenAIGatewayService) updateCodexUsageSnapshot(ctx context.Context, acc
 	if snapshot == nil {
 		return
 	}
-	if s == nil || s.accountRepo == nil {
-		return
-	}
+	s.persistCodexUpdates(ctx, accountID, buildCodexUsageExtraUpdates(snapshot, time.Now()), false)
+}
 
-	now := time.Now()
-	updates := buildCodexUsageExtraUpdates(snapshot, now)
-	if len(updates) == 0 {
+func (s *OpenAIGatewayService) persistCodexUpdates(ctx context.Context, accountID int64, updates map[string]any, changed bool) {
+	if s == nil || s.accountRepo == nil || len(updates) == 0 {
 		return
 	}
-	if !s.getCodexSnapshotThrottle().Allow(accountID, now) {
+	if !s.getCodexSnapshotThrottle().Allow(accountID, time.Now()) && !changed {
 		return
 	}
-
-	go func() {
-		updateCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	write := func() {
+		updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err == nil {
 			notifyOpenAIAutoReset(accountID)
 		}
-	}()
+	}
+	// A subsequent batch read must see a newly announced cycle immediately.
+	if changed {
+		write()
+	} else {
+		go write()
+	}
 }
 
 func (s *OpenAIGatewayService) UpdateCodexUsageSnapshotFromHeaders(ctx context.Context, accountID int64, headers http.Header) {

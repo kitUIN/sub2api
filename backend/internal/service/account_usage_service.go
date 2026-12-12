@@ -169,6 +169,7 @@ type WindowStats struct {
 
 // UsageProgress 使用量进度
 type UsageProgress struct {
+	WindowID           string       `json:"window_id,omitempty"`           // 账号当前 7d 周期，与模型响应头一致
 	Utilization        float64      `json:"utilization"`                   // 使用率百分比 (0-100+，100表示100%)
 	UtilizationUnknown bool         `json:"utilization_unknown,omitempty"` // 仅有本地统计，上游使用率未知
 	ResetsAt           *time.Time   `json:"resets_at"`                     // 重置时间
@@ -511,6 +512,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		// 3. 构建 UsageInfo（每次都重新计算 RemainingSeconds）
 		now := time.Now()
 		usage := s.buildUsageInfo(apiResp, &now)
+		usage.setWeeklyID(accountID)
 
 		// 4. 添加窗口统计（有独立缓存，1 分钟）
 		s.addWindowStats(ctx, account, usage)
@@ -535,6 +537,9 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 			return s.getPassiveUsageForAccount(ctx, account)
 		}
 		usage := s.estimateSetupTokenUsage(account)
+		if account.IsOpenAIOAuthLike() {
+			applyCodexWeek(usage, account, time.Now())
+		}
 		s.addWindowStats(ctx, account, usage)
 		return usage, nil
 	}
@@ -691,6 +696,7 @@ func (s *AccountUsageService) getPassiveUsageForAccount(ctx context.Context, acc
 
 	// 构建 7d 窗口（从被动采样数据）
 	info.SevenDay = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_utilization", "passive_usage_7d_reset")
+	info.setWeeklyID(account.ID)
 
 	// 构建 7d Fable 窗口（从被动采样的 7d_oi 响应头数据）
 	info.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
@@ -815,8 +821,8 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 						updates = buildCodexSparkWindowExtraUpdates(quotaUsage, now)
 					}
 					if hasOpenAIQuotaObservation(updates) {
+						s.saveCodexProbe(ctx, account, updates)
 						mergeAccountExtra(account, updates)
-						s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
 						applyExtraToUsage(usage, account.Extra, now)
 						usage.Source = "active"
 					}
@@ -830,8 +836,8 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			if s.openAIQuotaService != nil {
 				if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
 					if updates := buildCodexSparkWindowExtraUpdates(quotaUsage, now); hasOpenAIQuotaObservation(updates) {
+						s.saveCodexProbe(ctx, account, updates)
 						mergeAccountExtra(account, updates)
-						s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
 						if account.ParentAccountID != nil && adminaccess.RestrictedFromContext(ctx) == nil {
 							notifyOpenAIAutoReset(*account.ParentAccountID)
 						}
@@ -855,6 +861,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		}
 	}
 
+	applyCodexWeek(usage, account, now)
 	if s.usageLogRepo == nil {
 		return usage, nil
 	}
@@ -876,9 +883,31 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	return usage, nil
 }
 
+func applyCodexWeek(usage *UsageInfo, account *Account, now time.Time) {
+	id := codexWeeklyID(account, now)
+	if id == "" {
+		return
+	}
+	if pending, _ := account.Extra[CodexWeeklyResetPendingKey].(bool); pending {
+		usage.SevenDay = &UsageProgress{WindowID: id, UtilizationUnknown: true}
+		return
+	}
+	if usage.SevenDay == nil {
+		usage.SevenDay = buildCodexUsageProgressFromExtra(account.Extra, "7d", now)
+		if usage.SevenDay == nil {
+			end, _ := openAICodexWindowResetAt(account.Extra, "7d")
+			usage.SevenDay = &UsageProgress{UtilizationUnknown: true, ResetsAt: &end, RemainingSeconds: int(end.Sub(now).Seconds())}
+		}
+	}
+	usage.SevenDay.WindowID = id
+}
+
 func shouldRefreshOpenAICodexSnapshot(account *Account, usage *UsageInfo, now time.Time) bool {
 	if account == nil {
 		return false
+	}
+	if pending, _ := account.Extra[CodexWeeklyResetPendingKey].(bool); pending {
+		return true
 	}
 	if usage == nil {
 		return true
@@ -1012,17 +1041,22 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 		return nil, err
 	}
 	if hasOpenAIQuotaObservation(updates) {
-		s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
+		s.saveCodexProbe(ctx, account, updates)
 		return updates, nil
 	}
 	return nil, nil
 }
 
-func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(accountID int64, updates map[string]any) {
-	s.persistOpenAICodexProbeSnapshotContext(context.Background(), accountID, updates)
+func (s *AccountUsageService) saveCodexProbe(ctx context.Context, account *Account, updates map[string]any) {
+	_, changed := observeCodexWeek(account, updates, time.Now())
+	s.persistOpenAICodexProbeSnapshotContext(WithExpectedCodexWeek(ctx, account), account.ID, updates, changed)
 }
 
-func (s *AccountUsageService) persistOpenAICodexProbeSnapshotContext(ctx context.Context, accountID int64, updates map[string]any) {
+func (s *AccountUsageService) persistOpenAICodexProbeSnapshot(accountID int64, updates map[string]any) {
+	s.persistOpenAICodexProbeSnapshotContext(context.Background(), accountID, updates, false)
+}
+
+func (s *AccountUsageService) persistOpenAICodexProbeSnapshotContext(ctx context.Context, accountID int64, updates map[string]any, changed bool) {
 	if s == nil || s.accountRepo == nil || accountID <= 0 {
 		return
 	}
@@ -1030,7 +1064,7 @@ func (s *AccountUsageService) persistOpenAICodexProbeSnapshotContext(ctx context
 		return
 	}
 
-	go func() {
+	write := func() {
 		updateCtx, updateCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer updateCancel()
 		if err := scopedAccountIDAccess(updateCtx, s.accountRepo, accountID, "accounts.usage.read", true); err != nil {
@@ -1039,7 +1073,12 @@ func (s *AccountUsageService) persistOpenAICodexProbeSnapshotContext(ctx context
 		if err := s.accountRepo.UpdateExtra(updateCtx, accountID, updates); err == nil && adminaccess.RestrictedFromContext(ctx) == nil {
 			notifyOpenAIAutoReset(accountID)
 		}
-	}()
+	}
+	if changed {
+		write()
+	} else {
+		go write()
+	}
 }
 
 func extractOpenAICodexProbeUpdates(resp *http.Response) (map[string]any, error) {
@@ -1289,6 +1328,7 @@ func (s *AccountUsageService) getGrokUsage(ctx context.Context, account *Account
 		}
 	}
 
+	usage.setWeeklyID(account.ID)
 	enrichUsageWithAccountError(usage, account)
 	return usage, nil
 }

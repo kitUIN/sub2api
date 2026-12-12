@@ -14,6 +14,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUpdateExtraRejectsSupersededCodexWeek(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	account := &service.Account{ID: 27, Extra: map[string]any{service.CodexWeeklyWindowKey: "old"}}
+	ctx := service.WithExpectedCodexWeek(t.Context(), account)
+	account.Extra[service.CodexWeeklyWindowKey] = "new"
+	mock.ExpectExec(regexp.QuoteMeta("AND COALESCE(extra->>'codex_7d_window_id', '') = $3")).
+		WithArgs(sqlmock.AnyArg(), account.ID, "old").WillReturnResult(sqlmock.NewResult(0, 0))
+	err = repo.UpdateExtra(ctx, account.ID, map[string]any{"codex_7d_used_percent": 99})
+	require.ErrorIs(t, err, service.ErrCodexWeekChanged)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestUpdateExtraCodexDisplaySnapshotsAvoidSchedulerOutbox(t *testing.T) {
 	for _, key := range []string{"codex_credits_snapshot", "codex_referral_snapshot"} {
 		for _, tc := range []struct {

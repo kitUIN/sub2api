@@ -311,6 +311,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		}
 	}
 
+	// A pooled connection's handshake countdown belongs to an earlier request.
+	if account.IsOpenAIOAuthLike() && !lease.Reused() {
+		s.observeCodexResponse(ctx, c, account, lease.HandshakeHeaders(), true)
+	} else {
+		setAccountUsageHeaders(c, account, codexWeeklyID(account, time.Now()))
+	}
 	handshakeTurnState := strings.TrimSpace(lease.HandshakeHeader(openAIWSTurnStateHeader))
 	logOpenAIWSModeDebug(
 		"handshake account_id=%d conn_id=%s has_turn_state=%v turn_state_len=%d",

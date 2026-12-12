@@ -2918,11 +2918,15 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
 	}
-	result, err := client.ExecContext(
-		ctx,
-		"UPDATE accounts SET extra = "+extraExpression+", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
-		string(payload), id,
-	)
+	query := "UPDATE accounts SET extra = " + extraExpression + ", updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL"
+	args := []any{string(payload), id}
+	// Do not let a delayed quota observation overwrite a newer weekly cycle.
+	expected, guarded := service.ExpectedCodexWeek(ctx)
+	if guarded {
+		query += " AND COALESCE(extra->>'codex_7d_window_id', '') = $3"
+		args = append(args, expected)
+	}
+	result, err := client.ExecContext(ctx, query, args...)
 
 	if err != nil {
 		return err
@@ -2933,6 +2937,9 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		return err
 	}
 	if affected == 0 {
+		if guarded {
+			return service.ErrCodexWeekChanged
+		}
 		return service.ErrAccountNotFound
 	}
 	if durableSchedulerChange {

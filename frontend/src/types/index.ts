@@ -1452,6 +1452,7 @@ export interface WindowStats {
 }
 
 export interface UsageProgress {
+  window_id?: string // 与模型响应 X-Sub2API-7d-Window-ID 对应，仅在 7d 周期已知时返回
   utilization: number // Percentage (0-100+, 100 = 100%)
   utilization_unknown?: boolean
   resets_at: string | null

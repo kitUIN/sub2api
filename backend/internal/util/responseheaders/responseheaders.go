@@ -7,6 +7,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
+// These identifiers belong to this gateway, even if the upstream is another instance.
+const (
+	AccountID        = "X-Sub2API-Account-ID"
+	SevenDayWindowID = "X-Sub2API-7d-Window-ID"
+)
+
 // defaultAllowed 定义允许透传的响应头白名单
 // 注意：以下头部由 Go HTTP 包自动处理，不应手动设置：
 //   - content-length: 由 ResponseWriter 根据实际写入数据自动设置
@@ -60,7 +66,7 @@ func CompileHeaderFilter(cfg config.ResponseHeaderConfig) *CompiledHeaderFilter 
 	if cfg.Enabled {
 		for _, key := range cfg.AdditionalAllowed {
 			normalized := strings.ToLower(strings.TrimSpace(key))
-			if normalized == "" {
+			if normalized == "" || strings.EqualFold(normalized, AccountID) || strings.EqualFold(normalized, SevenDayWindowID) {
 				continue
 			}
 			allowed[normalized] = struct{}{}
