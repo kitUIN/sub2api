@@ -705,7 +705,7 @@ func TestCacheResetCreditsSnapshot(t *testing.T) {
 }
 
 func TestCachePostResetSnapshot(t *testing.T) {
-	repo := &stubQuotaAccountRepo{}
+	repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{100: {ID: 100}}}
 	svc := &OpenAIQuotaService{accountRepo: repo}
 	credits := &OpenAIRateLimitResetCredits{AvailableCount: 0}
 	balance := "1200.50"
@@ -729,6 +729,7 @@ func TestCachePostResetSnapshot(t *testing.T) {
 	require.Equal(t, openAICreditsSnapshot{Credits: usage.Credits, FetchedAt: 123}, repo.extraUpdates[100][openaiQuotaCreditsKey])
 	require.Equal(t, 0.0, repo.extraUpdates[100]["codex_5h_used_percent"])
 	require.Equal(t, 0.0, repo.extraUpdates[100]["codex_7d_used_percent"])
+	require.NotEmpty(t, repo.extraUpdates[100][CodexWeeklyWindowKey])
 }
 
 // TestResetCreditGetByIDError_FailsClosed 验证守卫「失败关闭」语义：
