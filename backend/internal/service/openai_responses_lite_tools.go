@@ -279,7 +279,7 @@ func normalizeOpenAIResponsesLiteToolsPayload(body []byte, account *Account) ([]
 	if err != nil || !changed {
 		return body, false, err
 	}
-	rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
+	rebuilt, err := marshalCodexCachePreservingRequest(body, requestBody)
 	if err != nil {
 		return body, false, fmt.Errorf("encode responses Lite request body: %w", err)
 	}

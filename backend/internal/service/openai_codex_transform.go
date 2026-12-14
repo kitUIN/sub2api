@@ -304,20 +304,20 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 	}
 
 	// ChatGPT internal Codex endpoint does not accept role:"system".
-	// Mirror its text into instructions because Codex OAuth requires it. Some
-	// callers must also keep the guidance in input as developer (notably
-	// Responses JSON object mode), while Chat Completions compatibility can
-	// omit text-only messages after promoting them losslessly.
-	prefixInstructions := openai.IsGPT62OrLater(normalizedModel)
-	if !prefixInstructions && extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
+	// Non-compact Codex requests follow the official wire shape where all
+	// instructions live in input as developer messages, so rewrite system items
+	// in place without mirroring into top-level instructions. Legacy compact
+	// retains top-level instructions promotion.
+	if opts.IsCompact {
+		if extractSystemMessagesFromInput(reqBody, opts.OmitPromotedSystemMessagesFromInput) {
+			result.Modified = true
+		}
+	} else if rewriteCodexSystemMessagesToDeveloper(reqBody) {
 		result.Modified = true
 	}
 
-	// instructions 处理逻辑：根据是否是 Codex CLI 分别调用不同方法
-	if !prefixInstructions && !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
-		result.Modified = true
-	}
-	if isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
+	// 非 compact 请求的官方基础提示词由出站 moveCodexInstructionsToInput 统一补齐；compact 保留顶层 instructions。
+	if opts.IsCompact && !opts.SkipDefaultInstructions && applyInstructions(reqBody, opts.IsCodexCLI) {
 		result.Modified = true
 	}
 	// gpt-5.3-codex-spark rejects the image_generation tool upstream (HTTP 400,
@@ -360,7 +360,7 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 		result.Modified = true
 	}
 
-	if prefixInstructions && normalizeCodexPrefixInstructions(reqBody, normalizedModel, !opts.SkipDefaultInstructions) {
+	if !opts.IsCompact && isCodexSparkModel(normalizedModel) && applyCodexSparkImageUnsupportedInstructions(reqBody) {
 		result.Modified = true
 	}
 
@@ -1132,37 +1132,14 @@ func applyCodexImageGenerationBridgeInstructions(reqBody map[string]any) bool {
 	if isCodexSparkModel(firstNonEmptyString(reqBody["model"])) {
 		return false
 	}
-
-	existing, _ := reqBody["instructions"].(string)
-	if strings.Contains(existing, codexImageGenerationBridgeMarker) {
-		return false
-	}
-
-	existing = strings.TrimRight(existing, " \t\r\n")
-	if strings.TrimSpace(existing) == "" {
-		reqBody["instructions"] = codexImageGenerationBridgeText
-		return true
-	}
-
-	reqBody["instructions"] = existing + "\n\n" + codexImageGenerationBridgeText
-	return true
+	return appendCodexDeveloperMessageToInput(reqBody, codexImageGenerationBridgeText, codexImageGenerationBridgeMarker)
 }
 
 func applyCodexSparkImageUnsupportedInstructions(reqBody map[string]any) bool {
 	if len(reqBody) == 0 {
 		return false
 	}
-	existing, _ := reqBody["instructions"].(string)
-	if strings.Contains(existing, codexSparkImageUnsupportedMarker) {
-		return false
-	}
-	existing = strings.TrimRight(existing, " \t\r\n")
-	if strings.TrimSpace(existing) == "" {
-		reqBody["instructions"] = codexSparkImageUnsupportedText
-		return true
-	}
-	reqBody["instructions"] = existing + "\n\n" + codexSparkImageUnsupportedText
-	return true
+	return appendCodexDeveloperMessageToInput(reqBody, codexSparkImageUnsupportedText, codexSparkImageUnsupportedMarker)
 }
 
 func validateOpenAIResponsesImageModel(reqBody map[string]any, model string) error {
@@ -1366,6 +1343,7 @@ func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) b
 			systemTexts = append(systemTexts, text)
 		}
 		m["role"] = "developer"
+		normalizeCodexSystemTextParts(m["content"])
 		filteredInput = append(filteredInput, item)
 		modified = true
 	}
@@ -1383,73 +1361,6 @@ func extractSystemMessagesFromInput(reqBody map[string]any, omitPromoted bool) b
 	} else {
 		reqBody["instructions"] = extracted
 	}
-	return true
-}
-
-// OpenCode sends its project instructions at the top level on every stateless replay.
-// Move them into the reusable prefix only when the client supplies the whole
-// conversation and there are no other instructions whose precedence could change.
-func prefixOpenCodeReplayInstructions(reqBody map[string]any, model, userAgent string) bool {
-	if !strings.HasPrefix(strings.ToLower(userAgent), "opencode/") || !openai.IsGPT62OrLater(model) {
-		return false
-	}
-	if reqBody["store"] != false || reqBody["previous_response_id"] != nil || reqBody["conversation"] != nil ||
-		reqBody["prompt"] != nil || !hasNonEmptyString(reqBody["prompt_cache_key"]) {
-		return false
-	}
-	instructions, _ := reqBody["instructions"].(string)
-	input, _ := reqBody["input"].([]any)
-	if strings.TrimSpace(instructions) == "" || len(input) == 0 {
-		return false
-	}
-	first, _ := input[0].(map[string]any)
-	if first["role"] != "user" {
-		return false
-	}
-	for _, raw := range input {
-		item, _ := raw.(map[string]any)
-		switch item["type"] {
-		case nil, "message":
-			if item["role"] != "user" && item["role"] != "assistant" {
-				return false
-			}
-		case "reasoning", "function_call", "function_call_output":
-		default:
-			return false
-		}
-	}
-	reqBody["input"] = append([]any{map[string]any{"type": "message", "role": "developer", "content": instructions}}, input...)
-	reqBody["instructions"] = ""
-	return true
-}
-
-func normalizeCodexPrefixInstructions(reqBody map[string]any, model string, supplyDefault bool) bool {
-	input, _ := reqBody["input"].([]any)
-	modified := false
-	for _, raw := range input {
-		item, _ := raw.(map[string]any)
-		if item["role"] == "system" {
-			item["role"] = "developer"
-			modified = true
-		}
-	}
-	if !isInstructionsEmpty(reqBody) {
-		return modified
-	}
-	if reqBody["instructions"] != "" {
-		reqBody["instructions"] = ""
-		modified = true
-	}
-	if !supplyDefault || len(input) == 0 || hasNonEmptyString(reqBody["previous_response_id"]) || reqBody["conversation"] != nil {
-		return modified
-	}
-	first, _ := input[0].(map[string]any)
-	if first["role"] == "developer" && (first["type"] == nil || first["type"] == "message") {
-		return modified
-	}
-	reqBody["input"] = append([]any{map[string]any{
-		"type": "message", "role": "developer", "content": defaultCodexSynthInstructions(model),
-	}}, input...)
 	return true
 }
 
@@ -1725,6 +1636,9 @@ func codexAdditionalToolsIDMappings(input []any) map[string]string {
 // The passthrough/WebSocket compatibility path must not decode and re-encode
 // whole requests. Patch only declaration IDs and references to those declarations.
 func normalizeCodexAdditionalToolsIDsBody(body []byte) ([]byte, bool, error) {
+	if !strings.Contains(openAIWSPayloadStringView(body), `"additional_tools"`) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
 	input := parseRawJSONView(body).Get("input")
 	if !input.IsArray() {
 		return body, false, nil

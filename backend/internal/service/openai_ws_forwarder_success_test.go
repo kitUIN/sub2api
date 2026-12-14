@@ -795,7 +795,8 @@ func TestOpenAIGatewayService_Forward_WSv2_OAuthStoreFalseByDefault(t *testing.T
 	require.False(t, gjson.Get(requestJSON, "store").Bool(), "默认策略应将 OAuth store 置为 false")
 	require.True(t, gjson.Get(requestJSON, "stream").Exists(), "WSv2 payload 应保留 stream 字段")
 	require.True(t, gjson.Get(requestJSON, "stream").Bool(), "OAuth Codex 规范化后应强制 stream=true")
-	require.Equal(t, "native-wsv2", gjson.Get(requestJSON, "input.0.namespace").String(), "OAuth WSv2 应保留原生 namespace")
+	requireCodexDeveloperInstructions(t, []byte(requestJSON), 0, defaultCodexSynthInstructions("gpt-5.4"))
+	require.Equal(t, "native-wsv2", gjson.Get(requestJSON, "input.1.namespace").String(), "OAuth WSv2 应保留原生 namespace")
 	require.Equal(t, openAIWSBetaV2Value, captureDialer.lastHeaders.Get("OpenAI-Beta"))
 	require.Equal(t, "remote_compaction_v2", captureDialer.lastHeaders.Get("x-codex-beta-features"))
 	// OAuth 账号的 session_id/conversation_id 应同时按 API key 和上游账号隔离，
@@ -865,10 +866,13 @@ func TestOpenAIGatewayService_Forward_WSv2_OAuthSanitizesInvalidNativeToolItemID
 	captureConn.mu.Unlock()
 	requestJSON := requestToJSONString(requestPayload)
 	require.Equal(t, "response.create", gjson.Get(requestJSON, "type").String())
-	require.False(t, gjson.Get(requestJSON, "input.0.id").Exists(), "stale fc_* ID must not be replayed as a native custom_tool_call ID")
-	require.Equal(t, "ctc_hotfix", gjson.Get(requestJSON, "input.0.call_id").String())
-	require.Equal(t, "custom_tool_call_output", gjson.Get(requestJSON, "input.1.type").String())
-	require.Equal(t, "ctc_hotfix", gjson.Get(requestJSON, "input.1.call_id").String())
+	requireCodexDeveloperInstructions(t, []byte(requestJSON), 0, defaultCodexSynthInstructions("gpt-5.6-sol"))
+	requireCodexDeveloperInstructions(t, []byte(requestJSON), 1, "Continue the task.")
+	require.Equal(t, "custom_tool_call", gjson.Get(requestJSON, "input.2.type").String())
+	require.False(t, gjson.Get(requestJSON, "input.2.id").Exists(), "stale fc_* ID must not be replayed as a native custom_tool_call ID")
+	require.Equal(t, "ctc_hotfix", gjson.Get(requestJSON, "input.2.call_id").String())
+	require.Equal(t, "custom_tool_call_output", gjson.Get(requestJSON, "input.3.type").String())
+	require.Equal(t, "ctc_hotfix", gjson.Get(requestJSON, "input.3.call_id").String())
 }
 
 func TestOpenAIGatewayService_Forward_WSv2_OAuthOriginatorCompatibility(t *testing.T) {
@@ -1501,6 +1505,42 @@ func TestOpenAIGatewayService_Forward_WSv2_GeneratePrewarm(t *testing.T) {
 	require.False(t, gjson.Get(secondWrite, "generate").Exists())
 }
 
+func TestOpenAIGatewayService_CodexPrewarmSharesRawPrefix(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled = true
+	conn := &openAIWSCaptureConn{
+		rawWrites: make([]json.RawMessage, 0, 2),
+		events: [][]byte{
+			[]byte(`{"type":"response.completed","response":{"id":"resp_warm","output":[]}}`),
+			[]byte(`{"type":"response.completed","response":{"id":"resp_main","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}`),
+		},
+	}
+	pool := newOpenAIWSConnPool(cfg)
+	defer pool.Close()
+	pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: conn})
+	svc := &OpenAIGatewayService{cfg: cfg, openaiWSPool: pool, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector()}
+	account := instructionsEchoOAuthAccount(false)
+	account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+	// Requests with tool declarations deliberately bypass generate=false prewarm.
+	const user = `{"type":"message", "role":"user","content":"hell\u006f"}`
+	body := []byte(`{"model":"gpt-6.3-astra","stream":false,"instructions":"project","input":[` + user + `]}`)
+	_, err := svc.Forward(t.Context(), c, account, body)
+	require.NoError(t, err)
+	require.Len(t, conn.rawWrites, 2)
+	require.Equal(t, "false", gjson.GetBytes(conn.rawWrites[0], "generate").Raw)
+	require.False(t, gjson.GetBytes(conn.rawWrites[1], "generate").Exists())
+	require.Equal(t, gjson.GetBytes(conn.rawWrites[0], "input").Raw, gjson.GetBytes(conn.rawWrites[1], "input").Raw)
+	for _, frame := range conn.rawWrites {
+		requireCodexDeveloperInstructions(t, frame, 1, "project")
+		require.Equal(t, user, gjson.GetBytes(frame, "input.2").Raw)
+	}
+}
+
 func TestOpenAIGatewayService_PrewarmReadHonorsParentContext(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Gateway.OpenAIWS.PrewarmGenerateEnabled = true
@@ -1538,7 +1578,7 @@ func TestOpenAIGatewayService_PrewarmReadHonorsParentContext(t *testing.T) {
 		ctx,
 		lease,
 		OpenAIWSProtocolDecision{Transport: OpenAIUpstreamTransportResponsesWebsocketV2},
-		payload,
+		payloadAsJSONBytes(payload),
 		"",
 		map[string]any{"model": "gpt-5.1"},
 		account,
@@ -1955,6 +1995,7 @@ type openAIWSCaptureConn struct {
 	events     [][]byte
 	lastWrite  map[string]any
 	writes     []map[string]any
+	rawWrites  []json.RawMessage // opt-in capture for wire-format assertions
 	closed     bool
 }
 
@@ -1970,6 +2011,9 @@ func (c *openAIWSCaptureConn) WriteJSON(ctx context.Context, value any) error {
 		c.lastWrite = cloneMapStringAny(payload)
 		c.writes = append(c.writes, cloneMapStringAny(payload))
 	case json.RawMessage:
+		if c.rawWrites != nil {
+			c.rawWrites = append(c.rawWrites, append(json.RawMessage(nil), payload...))
+		}
 		var parsed map[string]any
 		if err := decodeOpenAIJSONUseNumber(payload, &parsed); err == nil {
 			c.lastWrite = cloneMapStringAny(parsed)

@@ -814,14 +814,25 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexImageBridge
 	require.True(t, gjson.Get(nonLitePayload, `tools.#(type=="image_generation")`).Exists())
 	require.Equal(t, "png", gjson.Get(nonLitePayload, `tools.#(type=="image_generation").output_format`).String())
 	require.Equal(t, "auto", gjson.Get(nonLitePayload, "tool_choice").String())
-	require.Contains(t, gjson.Get(nonLitePayload, "instructions").String(), "image_generation")
+	requireCodexDeveloperInstructions(t, []byte(nonLitePayload), 0, defaultCodexSynthInstructions("gpt-5.5"))
+	require.Equal(t, "developer", gjson.Get(nonLitePayload, "input.1.role").String())
+	require.Contains(t, gjson.Get(nonLitePayload, "input.1.content.0.text").String(), codexImageGenerationBridgeMarker)
+	require.Equal(t, "user", gjson.Get(nonLitePayload, "input.2.role").String())
 	require.False(t, gjson.Get(nonLitePayload, "reasoning.context").Exists())
 	require.True(t, gjson.Get(nonLitePayload, "parallel_tool_calls").Bool())
 	require.Equal(t, "900719925474099312345", gjson.Get(nonLitePayload, "sequence").Raw)
 
 	litePayload := requestToJSONString(captureConn.writes[1])
 	require.False(t, gjson.Get(litePayload, `tools.#(type=="image_generation")`).Exists())
-	require.NotContains(t, gjson.Get(litePayload, "instructions").String(), "image_generation")
+	requireNoImageBridge := func(payload string) {
+		t.Helper()
+		for _, item := range gjson.Get(payload, "input").Array() {
+			for _, part := range item.Get("content").Array() {
+				require.NotContains(t, part.Get("text").String(), codexImageGenerationBridgeMarker)
+			}
+		}
+	}
+	requireNoImageBridge(litePayload)
 	require.Equal(t, "exec", gjson.Get(litePayload, `input.#(type=="additional_tools").tools.0.name`).String())
 	require.Contains(t, gjson.Get(litePayload, `input.#(type=="additional_tools").tools.0.description`).String(), "image_gen.imagegen")
 	require.False(t, gjson.Get(litePayload, `tools.#(type=="namespace")`).Exists())
@@ -837,7 +848,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexImageBridge
 	require.True(t, gjson.Get(functionPayload, `tools.#(name=="image_gen.imagegen")`).Exists())
 	require.False(t, gjson.Get(functionPayload, `tools.#(type=="image_generation")`).Exists())
 	require.False(t, gjson.Get(functionPayload, "tool_choice").Exists())
-	require.NotContains(t, gjson.Get(functionPayload, "instructions").String(), codexImageGenerationBridgeMarker)
+	requireNoImageBridge(functionPayload)
 }
 
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_DedicatedModeDoesNotReuseConnAcrossSessions(t *testing.T) {
@@ -4729,4 +4740,743 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_InvalidEncrypted
 	}
 	require.Equal(t, "rs_1", gjson.Get(secondUpstream, "input.0.id").String())
 	require.Equal(t, "again", gjson.Get(secondUpstream, "input.2.text").String())
+}
+
+func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_MappedCodexBasePrompt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.AllowStoreRecovery = true
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+	captureConn := &openAIWSCaptureConn{events: [][]byte{
+		[]byte(`{"type":"response.completed","response":{"id":"resp_mapped_1","model":"gpt-5.5","usage":{"input_tokens":1,"output_tokens":1}}}`),
+		[]byte(`{"type":"response.completed","response":{"id":"resp_mapped_2","model":"gpt-5.5","usage":{"input_tokens":1,"output_tokens":1}}}`),
+	}}
+	pool := newOpenAIWSConnPool(cfg)
+	t.Cleanup(pool.Close)
+	pool.setClientDialerForTest(&openAIWSCaptureDialer{conn: captureConn})
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: &httpUpstreamRecorder{}, cache: &stubGatewayCache{}, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool}
+	account := &Account{ID: 115, Name: "mapped-codex", Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"access_token": "test-token"}, Extra: map[string]any{"openai_oauth_responses_websockets_v2_enabled": true}}
+	hooks := &OpenAIWSIngressHooks{MapRequestModel: func(_ int, _ string) (string, error) { return "gpt-5.5", nil }}
+	serverErrCh := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		defer conn.CloseNow()
+		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ginCtx.Request = r
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		_, first, err := conn.Read(ctx)
+		cancel()
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "test-token", first, hooks)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &coderws.DialOptions{HTTPHeader: http.Header{
+		"User-Agent":        []string{"OpenAI/Python 2.8.0"},
+		responsesLiteHeader: []string{"true"},
+	}})
+	require.NoError(t, err)
+	defer client.CloseNow()
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":true,"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"custom","name":"exec"}]},{"type":"message","role":"user","content":"first"}]}`)))
+	_, _, err = client.Read(ctx)
+	require.NoError(t, err)
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","store":true,"previous_response_id":"resp_mapped_1","instructions":"  Follow project rules.  ","input":[{"type":"message","role":"user","content":"second"}]}`)))
+	_, _, err = client.Read(ctx)
+	require.NoError(t, err)
+	_ = client.Close(coderws.StatusNormalClosure, "done")
+	require.NoError(t, <-serverErrCh)
+	require.Len(t, captureConn.writes, 2)
+	first := requestToJSONString(captureConn.writes[0])
+	require.NotEqual(t, defaultCodexSynthInstructions("gpt-5.1"), defaultCodexSynthInstructions("gpt-5.5"))
+	require.Equal(t, "gpt-5.5", gjson.Get(first, "model").String())
+	require.Equal(t, "additional_tools", gjson.Get(first, "input.0.type").String())
+	require.Equal(t, "exec", gjson.Get(first, "input.0.tools.0.name").String())
+	requireCodexDeveloperInstructions(t, []byte(first), 1, defaultCodexSynthInstructions("gpt-5.5"))
+	require.Len(t, gjson.Get(first, "input").Array(), 3)
+	require.JSONEq(t, `{"type":"message","role":"user","content":"first"}`, gjson.Get(first, "input.2").Raw)
+	second := requestToJSONString(captureConn.writes[1])
+	require.Equal(t, "resp_mapped_1", gjson.Get(second, "previous_response_id").String())
+	require.Equal(t, "  Follow project rules.  ", gjson.Get(second, "instructions").String())
+	require.JSONEq(t, `[{"type":"message","role":"user","content":"second"}]`, gjson.Get(second, "input").Raw)
+}
+
+func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexRawInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "gpt-5.3-codex"
+	const create = `{"type":"response.create","model":"` + model + `","store":true,`
+	basePrompt := defaultCodexSynthInstructions(model)
+	exchange := func(t *testing.T, firstOutput string, requests ...string) [][]byte {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		upstreamFrames := make(chan []byte, len(requests))
+		upstreamErr := make(chan error, 1)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				upstreamErr <- err
+				return
+			}
+			defer conn.CloseNow()
+			for i := range requests {
+				_, frame, err := conn.Read(ctx)
+				if err != nil {
+					upstreamErr <- err
+					return
+				}
+				upstreamFrames <- frame
+				responseIDs := [...]string{"resp_first", "resp_second", "resp_third"}
+				output := "[]"
+				if i == 0 {
+					output = firstOutput
+				}
+				event := `{"type":"response.completed","response":{"id":"` + responseIDs[i] + `","model":"` + model + `","output":` + output + `}}`
+				if err := conn.Write(ctx, coderws.MessageText, []byte(event)); err != nil {
+					upstreamErr <- err
+					return
+				}
+			}
+			upstreamErr <- nil
+			<-conn.CloseRead(ctx).Done()
+		}))
+		defer upstream.Close()
+		upstreamConn, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(upstream.URL, "http"), nil)
+		require.NoError(t, err)
+		defer upstreamConn.CloseNow()
+
+		cfg := newOpenAIWSV2TestConfig()
+		cfg.Gateway.OpenAIWS.AllowStoreRecovery = true
+		cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+		cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+		pool := newOpenAIWSConnPool(cfg)
+		defer pool.Close()
+		pool.setClientDialerForTest(&openAIWSSingleConnDialer{conn: &coderOpenAIWSClientConn{conn: upstreamConn}})
+		svc := &OpenAIGatewayService{cfg: cfg, openaiWSPool: pool, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector()}
+		account := newTestOAuthAccount(1, map[string]any{"openai_oauth_responses_websockets_v2_enabled": true})
+		account.Concurrency = 1
+		ingressErr := make(chan error, 1)
+		ingress := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, nil)
+			if err != nil {
+				ingressErr <- err
+				return
+			}
+			defer conn.CloseNow()
+			_, first, err := conn.Read(ctx)
+			if err != nil {
+				ingressErr <- err
+				return
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = r
+			ingressErr <- svc.ProxyResponsesWebSocketFromClient(ctx, c, conn, account, "test-token", first, nil)
+		}))
+		defer ingress.Close()
+
+		client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(ingress.URL, "http"), &coderws.DialOptions{HTTPHeader: http.Header{
+			"User-Agent": []string{"OpenAI/Python 2.8.0"},
+		}})
+		require.NoError(t, err)
+		defer client.CloseNow()
+		for _, request := range requests {
+			require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(request)))
+			_, event, err := client.Read(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String(), "%s", event)
+		}
+		require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
+		for _, result := range []chan error{ingressErr, upstreamErr} {
+			select {
+			case err := <-result:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+		frames := make([][]byte, len(requests))
+		for i := range frames {
+			frames[i] = <-upstreamFrames
+		}
+		return frames
+	}
+
+	t.Run("changed instructions replace earlier guidance across three turns", func(t *testing.T) {
+		const first = `{"type":"response.create","model":"gpt-5.5","store":false,`
+		frames := exchange(t, "[]",
+			first+`"instructions":"French only","input":"seed"}`,
+			first+`"previous_response_id":"resp_first","input":"follow-up"}`,
+			first+`"previous_response_id":"resp_second","instructions":"French only","input":"again"}`,
+		)
+		require.False(t, gjson.GetBytes(frames[1], "previous_response_id").Exists())
+		require.NotContains(t, string(frames[1]), "French only")
+		require.Len(t, gjson.GetBytes(frames[1], "input").Array(), 3)
+		require.Equal(t, 1, strings.Count(string(frames[2]), "French only"))
+		require.Equal(t, "seed", gjson.GetBytes(frames[2], "input.2.content").String())
+		require.Equal(t, "follow-up", gjson.GetBytes(frames[2], "input.3.content").String())
+		require.Equal(t, "again", gjson.GetBytes(frames[2], "input.4.content").String())
+	})
+
+	t.Run("full replay uses the current model and rules", func(t *testing.T) {
+		const user = `{"type":"message","role":"user","content":"seed"}`
+		frames := exchange(t, "[]",
+			`{"type":"response.create","model":"gpt-5.5","store":false,"instructions":"old rules","input":[`+user+`]}`,
+			`{"type":"response.create","model":"gpt-5.6-sol","store":false,"previous_response_id":"resp_first","instructions":"new rules","input":[`+user+`,{"role":"user","content":"next"}]}`,
+		)
+		require.False(t, gjson.GetBytes(frames[1], "previous_response_id").Exists())
+		requireCodexDeveloperInstructions(t, frames[1], 0, defaultCodexSynthInstructions("gpt-5.6-sol"))
+		requireCodexDeveloperInstructions(t, frames[1], 1, "new rules")
+		require.Len(t, gjson.GetBytes(frames[1], "input").Array(), 4)
+		require.Equal(t, "seed", gjson.GetBytes(frames[1], "input.2.content").String())
+		require.Equal(t, "next", gjson.GetBytes(frames[1], "input.3.content").String())
+	})
+
+	t.Run("stored response with search keeps assistant output when instructions are omitted", func(t *testing.T) {
+		const answer = `[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer"}]}]`
+		const start = create + `"tools":[{"type":"web_search"}],`
+		frames := exchange(t, answer,
+			start+`"instructions":"old rules","input":"seed"}`,
+			start+`"previous_response_id":"resp_first","input":"follow-up"}`,
+		)
+		require.False(t, gjson.GetBytes(frames[1], "previous_response_id").Exists())
+		require.NotContains(t, string(frames[1]), "old rules")
+		requireCodexDeveloperInstructions(t, frames[1], 0, basePrompt)
+		require.Equal(t, "seed", gjson.GetBytes(frames[1], "input.1.content").String())
+		require.Equal(t, "first answer", gjson.GetBytes(frames[1], "input.2.content.0.text").String())
+		require.Equal(t, "follow-up", gjson.GetBytes(frames[1], "input.3.content").String())
+	})
+
+	t.Run("stored response uses the new model template", func(t *testing.T) {
+		frames := exchange(t, "[]",
+			`{"type":"response.create","model":"gpt-5.5","store":true,"input":"seed"}`,
+			`{"type":"response.create","model":"gpt-5.6-sol","store":true,"previous_response_id":"resp_first","input":"next"}`,
+		)
+		require.False(t, gjson.GetBytes(frames[1], "previous_response_id").Exists())
+		requireCodexDeveloperInstructions(t, frames[1], 0, defaultCodexSynthInstructions("gpt-5.6-sol"))
+		require.Equal(t, "seed", gjson.GetBytes(frames[1], "input.1.content").String())
+		require.Equal(t, "next", gjson.GetBytes(frames[1], "input.2.content").String())
+	})
+
+	t.Run("implicit tool continuation sends only the delta", func(t *testing.T) {
+		const first = `{"type":"response.create","model":"gpt-5.5","store":false,"instructions":"same rules",`
+		const delta = `[{"type":"item_reference","id":"call_ref_1"},{"type":"function_call_output","call_id":"call_ref_1","output":"ok"}]`
+		frames := exchange(t, "[]", first+`"input":"seed"}`, first+`"input":`+delta+`}`)
+		require.Equal(t, "resp_first", gjson.GetBytes(frames[1], "previous_response_id").String())
+		require.False(t, gjson.GetBytes(frames[1], "instructions").Exists())
+		require.JSONEq(t, delta, gjson.GetBytes(frames[1], "input").Raw)
+	})
+
+	t.Run("tools across continuation", func(t *testing.T) {
+		const tools = `[{"type":"function", "name":"lookup","description":"<x>&\u0061","parameters":{"type":"object","properties":{"b":{"type":"integer"},"a":{"type":"string"}}}}]`
+		frames := exchange(t, "[]",
+			create+`"instructions":"Follow project rules.","input":[{"type":"message","role":"system","content":"Use project terms."},{"type":"message","role":"user","content":"Hi"}],"tools":`+tools+`}`,
+			create+`"previous_response_id":"resp_first","instructions":"Follow project rules.","input":[{"type":"message","role":"user","content":"Continue"}],"tools":`+tools+`}`,
+		)
+		require.Len(t, gjson.GetBytes(frames[0], "input").Array(), 4)
+		requireCodexDeveloperInstructions(t, frames[0], 0, basePrompt)
+		requireCodexDeveloperInstructions(t, frames[0], 1, "Follow project rules.")
+		requireCodexDeveloperInstructions(t, frames[0], 2, "Use project terms.")
+		require.Equal(t, "resp_first", gjson.GetBytes(frames[1], "previous_response_id").String())
+		firstTools := gjson.GetBytes(frames[0], "tools").Raw
+		secondTools := gjson.GetBytes(frames[1], "tools").Raw
+		require.Equal(t, tools, firstTools)
+		require.Equal(t, tools, secondTools)
+	})
+
+	t.Run("string input", func(t *testing.T) {
+		const input = `"caf\u00e9\nnext line"`
+		frame := exchange(t, "[]", create+`"input":`+input+`}`)[0]
+		requireCodexDeveloperInstructions(t, frame, 0, basePrompt)
+		items := gjson.GetBytes(frame, "input").Array()
+		require.Len(t, items, 2)
+		require.Equal(t, "message", items[1].Get("type").String())
+		require.Equal(t, "user", items[1].Get("role").String())
+		require.Equal(t, input, items[1].Get("content").Raw)
+	})
+
+	t.Run("blank string input", func(t *testing.T) {
+		frame := exchange(t, "[]", create+`"input":" \t\n "}`)[0]
+		requireCodexDeveloperInstructions(t, frame, 0, basePrompt)
+		require.Len(t, gjson.GetBytes(frame, "input").Array(), 1)
+	})
+}
+
+func TestProxyResponsesWebSocketFromClient_PrevResponseRecoveryRewritesCodexInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "gpt-6.3-astra"
+	basePrompt := defaultCodexSynthInstructions(model)
+
+	runSession := func(t *testing.T, firstEvents [][]byte, secondEvents [][]byte, turn2Payload string) ([]map[string]any, []map[string]any, int) {
+		t.Helper()
+		cfg := &config.Config{}
+		cfg.Security.URLAllowlist.Enabled = false
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+		cfg.Gateway.OpenAIWS.Enabled = true
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+		cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+		cfg.Gateway.OpenAIWS.IngressPreviousResponseRecoveryEnabled = true
+		cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+		cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+		cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+		cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+		cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+		cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+		cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+		firstConn := &openAIWSCaptureConn{events: firstEvents}
+		secondConn := &openAIWSCaptureConn{events: secondEvents}
+		dialer := &openAIWSQueueDialer{
+			conns: []openAIWSClientConn{firstConn, secondConn},
+		}
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(dialer)
+
+		svc := &OpenAIGatewayService{
+			cfg:              cfg,
+			httpUpstream:     &httpUpstreamRecorder{},
+			cache:            &stubGatewayCache{},
+			openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+			toolCorrector:    NewCodexToolCorrector(),
+			openaiWSPool:     pool,
+		}
+
+		account := instructionsEchoOAuthAccount(false)
+		account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
+
+		serverErrCh := make(chan error, 1)
+		wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{
+				CompressionMode: coderws.CompressionContextTakeover,
+			})
+			if err != nil {
+				serverErrCh <- err
+				return
+			}
+			defer func() {
+				_ = conn.CloseNow()
+			}()
+
+			rec := httptest.NewRecorder()
+			ginCtx, _ := gin.CreateTestContext(rec)
+			req := r.Clone(r.Context())
+			req.Header = req.Header.Clone()
+			req.Header.Set("User-Agent", "unit-test-agent/1.0")
+			ginCtx.Request = req
+
+			readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			msgType, firstMessage, readErr := conn.Read(readCtx)
+			cancel()
+			if readErr != nil {
+				serverErrCh <- readErr
+				return
+			}
+			if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
+				serverErrCh <- errors.New("unsupported websocket client message type")
+				return
+			}
+
+			serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "sk-test", firstMessage, nil)
+		}))
+		defer wsServer.Close()
+
+		dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+		clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+		cancelDial()
+		require.NoError(t, err)
+		defer func() {
+			_ = clientConn.CloseNow()
+		}()
+
+		writeMessage := func(payload string) {
+			writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(payload)))
+		}
+		readMessage := func() []byte {
+			readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			msgType, message, readErr := clientConn.Read(readCtx)
+			require.NoError(t, readErr)
+			require.Equal(t, coderws.MessageText, msgType)
+			return message
+		}
+
+		writeMessage(`{"type":"response.create","model":"` + model + `","stream":true,"input":[{"type":"message","role":"user","content":"seed"}]}`)
+		firstTurn := readMessage()
+		require.Equal(t, "resp_codex_ws_1", gjson.GetBytes(firstTurn, "response.id").String())
+
+		writeMessage(turn2Payload)
+		secondTurn := readMessage()
+		require.Equal(t, "response.completed", gjson.GetBytes(secondTurn, "type").String())
+		require.Equal(t, "resp_codex_ws_2", gjson.GetBytes(secondTurn, "response.id").String())
+
+		require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
+		select {
+		case serverErr := <-serverErrCh:
+			require.NoError(t, serverErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for ingress websocket shutdown")
+		}
+
+		firstConn.mu.Lock()
+		firstWrites := append([]map[string]any(nil), firstConn.writes...)
+		firstConn.mu.Unlock()
+		secondConn.mu.Lock()
+		secondWrites := append([]map[string]any(nil), secondConn.writes...)
+		secondConn.mu.Unlock()
+		return firstWrites, secondWrites, dialer.DialCount()
+	}
+
+	t.Run("strict eval drops previous_response_id on instructions change", func(t *testing.T) {
+		firstWrites, secondWrites, dials := runSession(
+			t,
+			[][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_codex_ws_1","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+				[]byte(`{"type":"response.completed","response":{"id":"resp_codex_ws_2","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+			},
+			nil,
+			`{"type":"response.create","model":"`+model+`","stream":true,"previous_response_id":"resp_codex_ws_1","instructions":"turn 2 rules","input":[{"type":"message","role":"user","content":"follow-up"}]}`,
+		)
+		require.Equal(t, 1, dials)
+		require.Len(t, firstWrites, 2)
+		require.Empty(t, secondWrites)
+
+		rewritten := []byte(requestToJSONString(firstWrites[1]))
+		require.False(t, gjson.GetBytes(rewritten, "previous_response_id").Exists())
+		require.False(t, gjson.GetBytes(rewritten, "instructions").Exists())
+		items := gjson.GetBytes(rewritten, "input").Array()
+		require.Len(t, items, 4)
+		requireCodexDeveloperInstructions(t, rewritten, 0, basePrompt)
+		requireCodexDeveloperInstructions(t, rewritten, 1, "turn 2 rules")
+		require.Equal(t, "seed", items[2].Get("content").String())
+		require.Equal(t, "follow-up", items[3].Get("content").String())
+	})
+
+	t.Run("previous_response_not_found recovery preserves single base prompt", func(t *testing.T) {
+		firstWrites, secondWrites, dials := runSession(
+			t,
+			[][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_codex_ws_1","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+				[]byte(`{"type":"error","error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"missing"}}`),
+			},
+			[][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_codex_ws_2","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+			},
+			`{"type":"response.create","model":"`+model+`","stream":true,"previous_response_id":"resp_codex_ws_1","input":[{"type":"message","role":"user","content":"follow-up"}]}`,
+		)
+		require.Equal(t, 2, dials)
+		require.Len(t, firstWrites, 2)
+		require.Equal(t, "resp_codex_ws_1", gjson.Get(requestToJSONString(firstWrites[1]), "previous_response_id").String())
+
+		require.Len(t, secondWrites, 1)
+		recovered := []byte(requestToJSONString(secondWrites[0]))
+		require.False(t, gjson.GetBytes(recovered, "previous_response_id").Exists())
+		require.False(t, gjson.GetBytes(recovered, "instructions").Exists())
+		items := gjson.GetBytes(recovered, "input").Array()
+		require.Len(t, items, 3)
+		requireCodexDeveloperInstructions(t, recovered, 0, basePrompt)
+		require.Equal(t, "seed", items[1].Get("content").String())
+		require.Equal(t, "follow-up", items[2].Get("content").String())
+	})
+}
+
+func TestProxyResponsesWebSocketFromClient_WebSearchActivationPreservesTurnInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "gpt-6.3-astra"
+	basePrompt := defaultCodexSynthInstructions(model)
+
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 2
+	cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 2
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+	firstConn := &openAIWSCaptureConn{
+		events: [][]byte{
+			[]byte(`{"type":"response.completed","response":{"id":"resp_ws_search_1","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+			[]byte(`{"type":"response.completed","response":{"id":"resp_ws_search_unused","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+		},
+	}
+	secondConn := &openAIWSCaptureConn{
+		events: [][]byte{
+			[]byte(`{"type":"response.completed","response":{"id":"resp_ws_search_2","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+		},
+	}
+	dialer := &openAIWSQueueDialer{conns: []openAIWSClientConn{firstConn, secondConn}}
+	pool := newOpenAIWSConnPool(cfg)
+	pool.setClientDialerForTest(dialer)
+	t.Cleanup(pool.Close)
+
+	svc := &OpenAIGatewayService{
+		cfg:              cfg,
+		httpUpstream:     &httpUpstreamRecorder{},
+		cache:            &stubGatewayCache{},
+		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+		toolCorrector:    NewCodexToolCorrector(),
+		openaiWSPool:     pool,
+	}
+	account := instructionsEchoOAuthAccount(false)
+	account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
+
+	serverErrCh := make(chan error, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+
+		rec := httptest.NewRecorder()
+		ginCtx, _ := gin.CreateTestContext(rec)
+		req := r.Clone(r.Context())
+		req.Header = req.Header.Clone()
+		req.Header.Set("User-Agent", "unit-test-agent/1.0")
+		ginCtx.Request = req
+
+		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		_, firstMessage, readErr := conn.Read(readCtx)
+		cancel()
+		if readErr != nil {
+			serverErrCh <- readErr
+			return
+		}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "sk-test", firstMessage, nil)
+	}))
+	defer wsServer.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+	cancelDial()
+	require.NoError(t, err)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	writeMessage := func(payload string) {
+		writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(payload)))
+	}
+	readMessage := func() []byte {
+		readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, message, readErr := clientConn.Read(readCtx)
+		require.NoError(t, readErr)
+		return message
+	}
+
+	writeMessage(`{"type":"response.create","model":"` + model + `","stream":true,"input":[{"type":"message","role":"user","content":"seed"}]}`)
+	require.Equal(t, "resp_ws_search_1", gjson.GetBytes(readMessage(), "response.id").String())
+
+	writeMessage(`{"type":"response.create","model":"` + model + `","stream":true,"previous_response_id":"resp_ws_search_1","instructions":"Follow new rules.","tools":[{"type":"web_search"}],"input":[{"type":"message","role":"user","content":"follow-up"}]}`)
+	require.Equal(t, "resp_ws_search_2", gjson.GetBytes(readMessage(), "response.id").String())
+
+	require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
+	select {
+	case serverErr := <-serverErrCh:
+		require.NoError(t, serverErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ingress websocket shutdown")
+	}
+
+	require.Equal(t, 2, dialer.DialCount())
+	secondConn.mu.Lock()
+	secondWrites := append([]map[string]any(nil), secondConn.writes...)
+	secondConn.mu.Unlock()
+	require.Len(t, secondWrites, 1)
+
+	rebuilt := []byte(requestToJSONString(secondWrites[0]))
+	require.False(t, gjson.GetBytes(rebuilt, "previous_response_id").Exists())
+	require.False(t, gjson.GetBytes(rebuilt, "instructions").Exists())
+	items := gjson.GetBytes(rebuilt, "input").Array()
+	require.Len(t, items, 4)
+	requireCodexDeveloperInstructions(t, rebuilt, 0, basePrompt)
+	requireCodexDeveloperInstructions(t, rebuilt, 1, "Follow new rules.")
+	require.Equal(t, "seed", items[2].Get("content").String())
+	require.Equal(t, "follow-up", items[3].Get("content").String())
+}
+
+func TestProxyResponsesWebSocketFromClient_IdenticalInstructionsStayChainedWithoutDuplication(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "gpt-6.3-astra"
+	basePrompt := defaultCodexSynthInstructions(model)
+
+	runSession := func(t *testing.T, firstEvents, secondEvents [][]byte) ([]map[string]any, []map[string]any, int) {
+		t.Helper()
+		cfg := &config.Config{}
+		cfg.Security.URLAllowlist.Enabled = false
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+		cfg.Gateway.OpenAIWS.Enabled = true
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+		cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+		cfg.Gateway.OpenAIWS.IngressPreviousResponseRecoveryEnabled = true
+		cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+		cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+		cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+		cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+		cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+		cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+		cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+		firstConn := &openAIWSCaptureConn{events: firstEvents}
+		secondConn := &openAIWSCaptureConn{events: secondEvents}
+		dialer := &openAIWSQueueDialer{conns: []openAIWSClientConn{firstConn, secondConn}}
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(dialer)
+		t.Cleanup(pool.Close)
+
+		svc := &OpenAIGatewayService{
+			cfg:              cfg,
+			httpUpstream:     &httpUpstreamRecorder{},
+			cache:            &stubGatewayCache{},
+			openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+			toolCorrector:    NewCodexToolCorrector(),
+			openaiWSPool:     pool,
+		}
+		account := instructionsEchoOAuthAccount(false)
+		account.Extra = map[string]any{"responses_websockets_v2_enabled": true}
+
+		serverErrCh := make(chan error, 1)
+		wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
+			if err != nil {
+				serverErrCh <- err
+				return
+			}
+			defer func() { _ = conn.CloseNow() }()
+
+			rec := httptest.NewRecorder()
+			ginCtx, _ := gin.CreateTestContext(rec)
+			req := r.Clone(r.Context())
+			req.Header = req.Header.Clone()
+			req.Header.Set("User-Agent", "unit-test-agent/1.0")
+			ginCtx.Request = req
+
+			readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			_, firstMessage, readErr := conn.Read(readCtx)
+			cancel()
+			if readErr != nil {
+				serverErrCh <- readErr
+				return
+			}
+			serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "sk-test", firstMessage, nil)
+		}))
+		defer wsServer.Close()
+
+		dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+		clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+		cancelDial()
+		require.NoError(t, err)
+		defer func() { _ = clientConn.CloseNow() }()
+
+		writeMessage := func(payload string) {
+			writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(payload)))
+		}
+		readMessage := func() []byte {
+			readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, message, readErr := clientConn.Read(readCtx)
+			require.NoError(t, readErr)
+			return message
+		}
+
+		writeMessage(`{"type":"response.create","model":"` + model + `","stream":true,"instructions":"shared rules","input":[{"type":"message","role":"user","content":"seed"}]}`)
+		require.Equal(t, "resp_same_inst_1", gjson.GetBytes(readMessage(), "response.id").String())
+
+		writeMessage(`{"type":"response.create","model":"` + model + `","stream":true,"previous_response_id":"resp_same_inst_1","instructions":"shared rules","input":[{"type":"message","role":"user","content":"follow-up"}]}`)
+		require.Equal(t, "resp_same_inst_2", gjson.GetBytes(readMessage(), "response.id").String())
+
+		require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
+		select {
+		case serverErr := <-serverErrCh:
+			require.NoError(t, serverErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for ingress websocket shutdown")
+		}
+
+		firstConn.mu.Lock()
+		firstWrites := append([]map[string]any(nil), firstConn.writes...)
+		firstConn.mu.Unlock()
+		secondConn.mu.Lock()
+		secondWrites := append([]map[string]any(nil), secondConn.writes...)
+		secondConn.mu.Unlock()
+		return firstWrites, secondWrites, dialer.DialCount()
+	}
+
+	t.Run("normal continuation keeps previous_response_id", func(t *testing.T) {
+		firstWrites, secondWrites, dials := runSession(
+			t,
+			[][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_same_inst_1","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+				[]byte(`{"type":"response.completed","response":{"id":"resp_same_inst_2","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+			},
+			nil,
+		)
+		require.Equal(t, 1, dials)
+		require.Len(t, firstWrites, 2)
+		require.Empty(t, secondWrites)
+
+		turn2 := []byte(requestToJSONString(firstWrites[1]))
+		require.Equal(t, "resp_same_inst_1", gjson.GetBytes(turn2, "previous_response_id").String())
+		require.False(t, gjson.GetBytes(turn2, "instructions").Exists())
+		items := gjson.GetBytes(turn2, "input").Array()
+		require.Len(t, items, 1)
+		require.Equal(t, "follow-up", items[0].Get("content").String())
+	})
+
+	t.Run("previous_response_not_found recovery injects shared rules once", func(t *testing.T) {
+		firstWrites, secondWrites, dials := runSession(
+			t,
+			[][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_same_inst_1","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+				[]byte(`{"type":"error","error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"missing"}}`),
+			},
+			[][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_same_inst_2","model":"` + model + `","usage":{"input_tokens":1,"output_tokens":1}}}`),
+			},
+		)
+		require.Equal(t, 2, dials)
+		require.Len(t, firstWrites, 2)
+		require.Len(t, secondWrites, 1)
+
+		recovered := []byte(requestToJSONString(secondWrites[0]))
+		require.False(t, gjson.GetBytes(recovered, "previous_response_id").Exists())
+		require.False(t, gjson.GetBytes(recovered, "instructions").Exists())
+		items := gjson.GetBytes(recovered, "input").Array()
+		require.Len(t, items, 4)
+		requireCodexDeveloperInstructions(t, recovered, 0, basePrompt)
+		requireCodexDeveloperInstructions(t, recovered, 1, "shared rules")
+		require.Equal(t, "seed", items[2].Get("content").String())
+		require.Equal(t, "follow-up", items[3].Get("content").String())
+		require.Equal(t, 1, strings.Count(string(recovered), "shared rules"))
+	})
 }

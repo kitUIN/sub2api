@@ -24,7 +24,7 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	ctx context.Context,
 	lease *openAIWSConnLease,
 	decision OpenAIWSProtocolDecision,
-	payload map[string]any,
+	frame json.RawMessage,
 	previousResponseID string,
 	reqBody map[string]any,
 	account *Account,
@@ -71,14 +71,12 @@ func (s *OpenAIGatewayService) performOpenAIWSGeneratePrewarm(
 	prewarmStart := time.Now()
 	logOpenAIWSModeInfo("prewarm_start account_id=%d conn_id=%s", account.ID, connID)
 
-	prewarmPayload := make(map[string]any, len(payload)+1)
-	for k, v := range payload {
-		prewarmPayload[k] = v
+	// Mirror the exact business-frame prefix, including raw tools and history.
+	prewarmPayloadJSON, err := sjson.SetBytes(frame, "generate", false)
+	if err != nil {
+		return wrapOpenAIWSFallback("prewarm_encode", err)
 	}
-	prewarmPayload["generate"] = false
-	prewarmPayloadJSON := payloadAsJSONBytes(prewarmPayload)
-
-	if err := lease.WriteJSONWithContextTimeout(ctx, prewarmPayload, s.openAIWSWriteTimeout()); err != nil {
+	if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(prewarmPayloadJSON), s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"prewarm_write_fail account_id=%d conn_id=%s cause=%s",

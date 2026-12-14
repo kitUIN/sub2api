@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -562,17 +564,58 @@ func normalizeOpenAIWSPayloadWithoutInputAndPreviousResponseID(payload []byte) (
 	if len(payload) == 0 {
 		return nil, errors.New("payload is empty")
 	}
-	var decoded map[string]any
-	if err := decodeOpenAIJSONUseNumber(payload, &decoded); err != nil {
+	dec := jsontext.NewDecoder(
+		bytes.NewReader(payload),
+		jsontext.AllowDuplicateNames(true),
+		jsontext.AllowInvalidUTF8(true),
+	)
+	tok, err := dec.ReadToken()
+	if err != nil {
 		return nil, err
 	}
-	delete(decoded, "input")
-	delete(decoded, "previous_response_id")
-	// Codex changes transport-only metadata for every response.create. These fields
-	// do not alter the context referenced by previous_response_id and are excluded
-	// from Codex's own websocket reuse comparison.
-	delete(decoded, "client_metadata")
-	delete(decoded, "stream_options")
+	if tok.Kind() == 'n' {
+		if _, eofErr := dec.ReadToken(); !errors.Is(eofErr, io.EOF) {
+			return nil, errors.New("unexpected trailing JSON content")
+		}
+		return []byte("null"), nil
+	}
+	if tok.Kind() != '{' {
+		return nil, fmt.Errorf("expected JSON object, got %v", tok.Kind())
+	}
+
+	decoded := make(map[string]any, 16)
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		if keyTok.Kind() != '"' {
+			return nil, fmt.Errorf("expected JSON object key, got %v", keyTok.Kind())
+		}
+		switch key := keyTok.String(); key {
+		case "input", "previous_response_id", "client_metadata", "stream_options":
+			// Skip large input arrays and per-turn metadata without allocating or decoding them.
+			if err := dec.SkipValue(); err != nil {
+				return nil, err
+			}
+		default:
+			rawVal, err := dec.ReadValue()
+			if err != nil {
+				return nil, err
+			}
+			var val any
+			if err := decodeOpenAIJSONUseNumber(rawVal, &val); err != nil {
+				return nil, err
+			}
+			decoded[key] = val
+		}
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing JSON content")
+	}
 	// Official Codex prewarms a connection with generate=false, then omits the
 	// field on the business request that continues from the prewarm response.
 	// Only normalize false so a meaningful generate=true change remains visible.
@@ -731,30 +774,39 @@ func sanitizeOpenAIWSHistoricalReplayToolCalls(
 		return previousItems
 	}
 	outputCallIDs := make(map[string]struct{})
-	collectOutputCallIDs := func(items []json.RawMessage) {
-		for _, item := range items {
-			if !isCodexToolCallOutputItemType(gjson.GetBytes(item, "type").String()) {
-				continue
-			}
+	// 记录调用位置，等历史和本轮输出都已收集后，只回看这些位置。
+	var calls []int
+	collectOutput := func(item json.RawMessage, kind string) {
+		if isCodexToolCallOutputItemType(kind) {
 			if callID := strings.TrimSpace(gjson.GetBytes(item, "call_id").String()); callID != "" {
 				outputCallIDs[callID] = struct{}{}
 			}
 		}
 	}
-	collectOutputCallIDs(previousItems)
-	collectOutputCallIDs(currentItems)
-
-	sanitized := make([]json.RawMessage, 0, len(previousItems))
-	for _, item := range previousItems {
-		if isCodexToolCallContextItemType(gjson.GetBytes(item, "type").String()) {
-			callID := strings.TrimSpace(gjson.GetBytes(item, "call_id").String())
-			if _, paired := outputCallIDs[callID]; !paired {
-				continue
-			}
+	for i, item := range previousItems {
+		kind := gjson.GetBytes(item, "type").String()
+		if isCodexToolCallContextItemType(kind) {
+			calls = append(calls, i)
+		} else {
+			collectOutput(item, kind)
 		}
-		sanitized = append(sanitized, item)
 	}
-	return sanitized
+	sanitized := make([]json.RawMessage, 0, len(previousItems))
+	if len(calls) == 0 {
+		return append(sanitized, previousItems...)
+	}
+	for _, item := range currentItems {
+		collectOutput(item, gjson.GetBytes(item, "type").String())
+	}
+	start := 0
+	for _, i := range calls {
+		callID := strings.TrimSpace(gjson.GetBytes(previousItems[i], "call_id").String())
+		if _, paired := outputCallIDs[callID]; !paired {
+			sanitized = append(sanitized, previousItems[start:i]...)
+			start = i + 1
+		}
+	}
+	return append(sanitized, previousItems[start:]...)
 }
 
 func openAIWSRawPayloadHasToolCallOutput(payload []byte) bool {

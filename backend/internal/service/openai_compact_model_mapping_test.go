@@ -53,9 +53,58 @@ func TestOpenAIGatewayService_Forward_CompactOnlyModelMappingOverridesOAuthUpstr
 	require.Equal(t, "gpt-5.4", result.Model)
 	require.Equal(t, "gpt-5.4-openai-compact", result.UpstreamModel)
 	require.Equal(t, "gpt-5.4-openai-compact", gjson.GetBytes(upstream.lastBody, "model").String())
+	require.Equal(t, "compact-test", gjson.GetBytes(upstream.lastBody, "instructions").String())
+	require.JSONEq(t, `[{"type":"message","role":"user","content":"hello"}]`, gjson.GetBytes(upstream.lastBody, "input").Raw)
 	opsModel, exists := c.Get(OpsUpstreamModelKey)
 	require.True(t, exists)
 	require.Equal(t, "gpt-5.4-openai-compact", opsModel)
+}
+
+func TestOpenAIGatewayService_Forward_CompactCodexBasePromptCleansInvalidInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, transport := range []struct {
+		name        string
+		passthrough bool
+	}{{"transformed", false}, {"passthrough", true}} {
+		t.Run(transport.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, instructions, want string
+			}{
+				{"object", `{"unexpected":true}`, ""},
+				{"number", `42`, ""},
+				{"null", `null`, ""},
+				{"valid", `"keep client instructions"`, "keep client instructions"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil)
+					c.Request.Header.Set("User-Agent", "codex_cli_rs/0.98.0")
+					upstream := &httpUpstreamRecorder{resp: &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"id":"cmp_test","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
+					}}
+					svc := &OpenAIGatewayService{httpUpstream: upstream}
+					account := &Account{
+						ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1,
+						Credentials: map[string]any{"access_token": "oauth-token"},
+						Extra:       map[string]any{"openai_passthrough": transport.passthrough},
+					}
+					body := []byte(`{"model":"gpt-5.4","input":[{"type":"message","role":"developer","content":"You are Codex."},{"type":"message","role":"user","content":"compact me"}],"instructions":` + tc.instructions + `}`)
+
+					_, err := svc.Forward(context.Background(), c, account, body)
+					require.NoError(t, err)
+					require.Equal(t, "You are Codex.", gjson.GetBytes(upstream.lastBody, "input.0.content").String())
+					instructions := gjson.GetBytes(upstream.lastBody, "instructions")
+					if tc.want == "" {
+						require.False(t, instructions.Exists(), "outbound instructions: %s", instructions.Raw)
+					} else {
+						require.Equal(t, tc.want, instructions.String())
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestOpenAIGatewayService_Forward_APIKeyCompactSanitizesStatelessReplayAfterStoreWasDropped(t *testing.T) {
@@ -122,11 +171,12 @@ func TestOpenAIGatewayService_Forward_NormalizesCompactionTriggerAfterHistoryCle
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	items := gjson.GetBytes(upstream.lastBody, "input").Array()
-	require.Len(t, items, 4)
-	require.Equal(t, "function_call", items[0].Get("type").String())
-	require.Equal(t, "function_call_output", items[1].Get("type").String())
-	require.Equal(t, "message", items[2].Get("type").String())
-	require.Equal(t, "compaction_trigger", items[3].Get("type").String())
+	require.Len(t, items, 5)
+	requireCodexDeveloperInstructions(t, upstream.lastBody, 0, defaultCodexSynthInstructions("gpt-5.4"))
+	require.Equal(t, "function_call", items[1].Get("type").String())
+	require.Equal(t, "function_call_output", items[2].Get("type").String())
+	require.Equal(t, "message", items[3].Get("type").String())
+	require.Equal(t, "compaction_trigger", items[4].Get("type").String())
 }
 
 func TestOpenAIGatewayService_Forward_NonCompactRequestIgnoresCompactOnlyModelMapping(t *testing.T) {

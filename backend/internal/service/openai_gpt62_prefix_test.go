@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -26,9 +27,8 @@ func TestCodexPromptPrefixWithClientDeveloperMessages(t *testing.T) {
 				require.NoError(t, err)
 				sent := gjson.ParseBytes(upstream.lastBody)
 				require.Equal(t, model, sent.Get("model").String())
-				require.Equal(t, gjson.String, sent.Get("instructions").Type)
-				require.Zero(t, len(sent.Get("instructions").Str))
-				require.Equal(t, gjson.Get(body, "input").Value(), sent.Get("input").Value())
+				require.False(t, sent.Get("instructions").Exists())
+				require.Equal(t, gjson.Get(body, "input").Raw, sent.Get("input").Raw)
 				return sent.Get("prompt_cache_key")
 			}
 			firstKey := capture(history)
@@ -125,22 +125,19 @@ func TestGPT62OAuthInstructionsPrefixAcrossTurns(t *testing.T) {
 			}
 			first := capture(`{"model":"public","input":[{"role":"system","content":"Answer in JSON"},{"role":"user","content":"one"}]}`)
 			next := capture(`{"model":"public","text":{"format":{"type":"json_object"}},"instructions":"Only this turn","input":[{"role":"system","content":"Answer in JSON"},{"role":"user","content":"one"},{"role":"assistant","content":"{}"},{"role":"system","content":"Later guidance"},{"role":"user","content":"two"}]}`)
-			require.Equal(t, "developer", first.Get("input.0.role").String())
-			require.Equal(t, "Answer in JSON", first.Get("input.0.content").String())
-			require.Equal(t, "", first.Get("instructions").Str)
-			require.True(t, first.Get("instructions").Exists())
+			requireCodexDeveloperInstructions(t, []byte(first.Raw), 0, defaultCodexSynthInstructions(model))
+			requireCodexDeveloperInstructions(t, []byte(first.Raw), 1, "Answer in JSON")
 			require.Equal(t, "Only this turn", next.Get("instructions").String())
-			require.Equal(t, first.Get("input").Value(), next.Get("input").Value().([]any)[:2])
-			require.Equal(t, "Later guidance", next.Get("input.3.content").String())
-			require.Equal(t, "developer", next.Get("input.3.role").String())
+			require.True(t, strings.HasPrefix(next.Get("input").Raw, strings.TrimSuffix(first.Get("input").Raw, "]")+","))
+			require.Equal(t, "Later guidance", next.Get("input.4.content.0.text").String())
+			require.Equal(t, "developer", next.Get("input.4.role").String())
 			clientBase := capture(`{"model":"public","instructions":"   ","input":[{"role":"developer","content":"client policy"},{"role":"user","content":"one"}]}`)
-			require.Equal(t, "", clientBase.Get("instructions").String())
+			require.False(t, clientBase.Get("instructions").Exists())
 			require.Len(t, clientBase.Get("input").Array(), 2)
 			require.Equal(t, "client policy", clientBase.Get("input.0.content").String())
 			bare := capture(`{"model":"public","input":"one"}`)
-			require.Equal(t, defaultCodexSynthInstructions(model), bare.Get("input.0.content").String())
+			requireCodexDeveloperInstructions(t, []byte(bare.Raw), 0, defaultCodexSynthInstructions(model))
 			require.Equal(t, "one", bare.Get("input.1.content").String())
-			require.Equal(t, "", bare.Get("instructions").String())
 		})
 	}
 }
@@ -149,8 +146,9 @@ func TestGPT62ChainedRequestDoesNotRepeatBase(t *testing.T) {
 	for _, model := range []string{"gpt-6.2-sol", "gpt-6.3-astra"} {
 		body := map[string]any{"model": model, "previous_response_id": "resp_previous", "input": "turn two"}
 		require.NoError(t, applyCodexOAuthTransform(body, false, false).Error)
+		require.False(t, moveCodexInstructionsToInput(body, defaultCodexSynthInstructions(model)))
 		require.Len(t, body["input"], 1)
-		require.Equal(t, "", body["instructions"])
+		require.NotContains(t, body, "instructions")
 	}
 }
 
@@ -231,5 +229,49 @@ func TestGPT62ForcedTemplateKeepsLaterGuidanceInPlace(t *testing.T) {
 		require.Equal(t, "operator / base", gjson.GetBytes(result, "input.0.content").String())
 		require.Equal(t, "later", gjson.GetBytes(result, "input.2.content").String())
 		require.False(t, gjson.GetBytes(result, "instructions").Exists())
+	}
+}
+
+func TestGPT62InstructionsAcrossHTTPRoutes(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	const tools = `[{"type":"function", "name":"lookup","description":"<tools>\u0021"}]`
+	const user = `{"type":"message", "role":"user","content":"hell\u006f"}`
+	for _, passthrough := range []bool{false, true} {
+		account := instructionsEchoOAuthAccount(passthrough)
+		forward := func(history string) []byte {
+			t.Helper()
+			upstream := instructionsEchoUpstream("null")
+			body := `{"model":"` + model + `","instructions":"project","stream":true,"tools":` + tools + `,"input":[` + history + `]}`
+			_, _, err := instructionsEchoForward(t, account, upstream, body)
+			require.NoError(t, err)
+			require.Equal(t, tools, gjson.GetBytes(upstream.lastBody, "tools").Raw)
+			return upstream.lastBody
+		}
+		fresh := forward(user)
+		requireCodexDeveloperInstructions(t, fresh, 0, defaultCodexSynthInstructions(model))
+		requireCodexDeveloperInstructions(t, fresh, 1, "project")
+		require.Equal(t, user, gjson.GetBytes(fresh, "input.2").Raw)
+		mixed := forward(user + `,{"role":"assistant","content":"ok"},{"role":"system","content":"later"}`)
+		require.Equal(t, "project", gjson.GetBytes(mixed, "instructions").String())
+		require.Equal(t, user, gjson.GetBytes(mixed, "input.1").Raw)
+		require.Equal(t, "later", gjson.GetBytes(mixed, "input.3.content.0.text").String())
+	}
+}
+
+func TestOpenCodeGPT62UnsafeReplayDoesNotFallThroughToGenericMigration(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		for _, fields := range []string{`"store":false`, `"store":true,"prompt_cache_key":"session"`} {
+			upstream := instructionsEchoUpstream("null")
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Request.Header.Set("User-Agent", "opencode/latest ai-sdk")
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+			body := []byte(`{"model":"gpt-6.3-astra","stream":true,"instructions":"this turn",` + fields + `,"input":[{"role":"user","content":"hi"}]}`)
+			_, err := svc.Forward(t.Context(), c, instructionsEchoOAuthAccount(passthrough), body)
+			require.NoError(t, err)
+			require.Equal(t, "this turn", gjson.GetBytes(upstream.lastBody, "instructions").String())
+			require.Len(t, gjson.GetBytes(upstream.lastBody, "input").Array(), 1)
+		}
 	}
 }

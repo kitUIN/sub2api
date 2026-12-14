@@ -20,7 +20,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -154,12 +153,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	}
 
 	if account != nil && account.UsesOpenAICodexProtocol() {
-		if isOpenAICodexModel(reqModel) && !openai.IsGPT62OrLater(firstNonEmpty(upstreamPassthroughModel, reqModel)) && !gjson.GetBytes(body, "instructions").Exists() {
-			nextBody, setErr := sjson.SetBytes(body, "instructions", defaultCodexSynthInstructions(reqModel))
-			if setErr != nil {
-				return nil, fmt.Errorf("set passthrough codex instructions: %w", setErr)
+		if isOpenAIResponsesCompactPath(c) {
+			if isOpenAICodexModel(reqModel) && !gjson.GetBytes(body, "instructions").Exists() && !codexInputHasOfficialBasePrompt(body) {
+				nextBody, setErr := sjson.SetBytes(body, "instructions", defaultCodexSynthInstructions(reqModel))
+				if setErr != nil {
+					return nil, fmt.Errorf("set passthrough codex instructions: %w", setErr)
+				}
+				body = nextBody
 			}
-			body = nextBody
 		}
 
 		normalizedBody, normalized, err := normalizeOpenAIPassthroughOAuthBody(body, isOpenAIResponsesCompactPath(c))
@@ -205,6 +206,15 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				}
 			}
 			stageCodexFingerprintIDs(c, fpIDs)
+			// Only the decoded HTTP path can verify OpenCode's original store,
+			// cache key and complete history. Leave its explicit policy alone here.
+			if !useOpenCodeReplayPolicy(reqModel, c.GetHeader("User-Agent")) || !hasNonEmptyString(parseRawJSONView(body).Get("instructions").Str) {
+				rewritten, rewriteErr := rewriteCodexInstructionsRaw(account, body)
+				if rewriteErr != nil {
+					return nil, rewriteErr
+				}
+				body = rewritten
+			}
 		}
 	}
 	if account != nil && account.IsOpenAI() {

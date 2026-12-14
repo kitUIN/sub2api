@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // Forward forwards request to OpenAI API
@@ -55,7 +56,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	clearOpenAIResponsesClientToolMapping(c)
 	clearOpenAIResponsesNamespaceNames(c)
 	setCodexToolNameReverse(c, nil)
-	rememberOpenAIResponsesClientInstructions(c, body)
+	rememberOpenAIResponsesClientInstructions(c, body, account)
 	if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account); err != nil {
 		return nil, err
 	}
@@ -169,6 +170,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				"type": "invalid_request_error", "message": err.Error(), "param": "input",
 			}})
 			return nil, err
+		}
+	}
+
+	if compactPath && account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+		instructions := parseRawJSONView(body).Get("instructions")
+		if instructions.Exists() && instructions.Type != gjson.String && codexInputHasOfficialBasePrompt(body) {
+			body, err = sjson.DeleteBytes(body, "instructions")
+			if err != nil {
+				return nil, fmt.Errorf("delete invalid compact Codex instructions: %w", err)
+			}
 		}
 	}
 
@@ -452,8 +463,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			upstreamModel = compactModel
 		}
 	}
+	// Preserve OpenCode's stricter stateless-replay policy. Check before the
+	// OAuth transform forces store=false or drops legacy request fields.
+	openCodeReplay := !isCompactRequest && !compatMessagesBridge && wsDecision.Transport == OpenAIUpstreamTransportHTTPSSE &&
+		!requestView.InstructionsEmpty && useOpenCodeReplayPolicy(upstreamModel, c.GetHeader("User-Agent"))
 	instructionsEmpty := requestView.InstructionsEmpty
-	if instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses && !openai.IsGPT62OrLater(upstreamModel) {
+	// compact 保留顶层 instructions，在此补默认提示词；developer 输入已自带官方 Codex 基础提示词时不补，避免重复。
+	// 非 compact 请求由出站 moveCodexInstructionsToInput 统一补齐。
+	keepClientCodexBasePrompt := isCompactRequest && instructionsEmpty && account.UsesOpenAICodexProtocol() && codexInputHasOfficialBasePrompt(body)
+	if isCompactRequest && instructionsEmpty && account.UsesOpenAICodexProtocol() && !compatMessagesBridge && !nativeCNResponses && !keepClientCodexBasePrompt {
 		markPatchSet("instructions", defaultCodexSynthInstructions(upstreamModel))
 	}
 	if billingModel != requestedModel {
@@ -498,6 +516,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		decoded, decodeErr := ensureReqBody()
 		if decodeErr != nil {
 			return nil, decodeErr
+		}
+		// 图片桥接会创建 input，先按 Codex 兼容规则迁移旧客户端的 prompt。
+		if _, hasPrompt := decoded["prompt"]; codexImageGenerationBridgeEnabled && account.UsesOpenAICodexProtocol() && hasPrompt {
+			normalizeOpenAIOAuthResponsesCompatibilityFields(decoded)
+			markDecodedModified()
 		}
 		if codexImageGenerationBridgeEnabled && ensureOpenAIResponsesImageGenerationTool(decoded) {
 			markDecodedModified()
@@ -566,29 +589,34 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		// Responses OAuth 与 Chat 兼容入口保持一致：纯文本 system 可以无损提升后删除，
-		// JSON object 模式仍需在 input 中保留 JSON 指令供上游兼容校验。
-		omitPromotedSystemMessages := !strings.EqualFold(requestView.TextFormatType, "json_object")
+		if !isCompactRequest && codexClientSuppliesPrefix(upstreamModel, decoded["input"]) {
+			keepClientCodexBasePrompt = true
+		}
+		// 仅 legacy compact 请求需要把提升后的纯文本 system 从 input 删掉，JSON object 模式保留以供校验；
+		// 非 compact 请求会在原地将 system 改写为 developer。
+		omitPromotedSystemMessages := isCompactRequest && !strings.EqualFold(requestView.TextFormatType, "json_object")
 		codexResult := codexTransformResult{}
 		if compatMessagesBridge {
 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
 				IsCodexCLI:                          isCodexCLI,
 				IsCompact:                           isCompactRequest,
-				SkipDefaultInstructions:             true,
+				SkipDefaultInstructions:             isCompactRequest,
 				PreserveToolCallIDs:                 true,
 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
 				ResponsesLite:                       responsesLite,
 			})
-			ensureCodexOAuthInstructionsField(decoded)
+			if isCompactRequest {
+				ensureCodexOAuthInstructionsField(decoded)
+			}
 			markDecodedModified()
 		} else {
-			if !isCompactRequest && wsDecision.Transport == OpenAIUpstreamTransportHTTPSSE &&
-				prefixOpenCodeReplayInstructions(decoded, upstreamModel, c.GetHeader("User-Agent")) {
+			if openCodeReplay && prefixOpenCodeReplayInstructions(decoded, upstreamModel, c.GetHeader("User-Agent")) {
 				markDecodedModified()
 			}
 			codexResult = applyCodexOAuthTransformWithOptions(decoded, codexOAuthTransformOptions{
 				IsCodexCLI:                          isCodexCLI,
 				IsCompact:                           isCompactRequest,
+				SkipDefaultInstructions:             keepClientCodexBasePrompt,
 				OmitPromotedSystemMessagesFromInput: omitPromotedSystemMessages,
 				ResponsesLite:                       responsesLite,
 			})
@@ -764,6 +792,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		markPatchSet("service_tier", OpenAIFastTierPriority)
 	}
 
+	// Finalize only after the transport has decided whether to retain the
+	// parent response. Recovery uses the same policy as the first attempt.
+	finalizeCodexInstructions := func(decoded map[string]any) bool {
+		if isCompactRequest || openCodeReplay || !account.UsesOpenAICodexProtocol() {
+			return false
+		}
+		base := ""
+		if !keepClientCodexBasePrompt {
+			base = codexOutboundBasePrompt(account, firstNonEmptyString(decoded["model"]))
+		}
+		return moveCodexInstructionsToInput(decoded, base)
+	}
 	if account.UsesOpenAICodexProtocol() {
 		decoded, decodeErr := ensureReqBody()
 		if decodeErr != nil {
@@ -774,6 +814,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			input,
 			strings.TrimSpace(firstNonEmptyString(decoded["previous_response_id"])) != "",
 		) {
+			markDecodedModified()
+		}
+		if finalizeCodexInstructions(decoded) {
 			markDecodedModified()
 		}
 	}
@@ -797,7 +840,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				return nil, decodeErr
 			}
 			var marshalErr error
-			body, marshalErr = marshalOpenAIUpstreamJSON(decoded)
+			if account.UsesOpenAICodexProtocol() && !isCompactRequest {
+				body, marshalErr = marshalCodexCachePreservingRequest(body, decoded)
+			} else {
+				body, marshalErr = marshalOpenAIUpstreamJSON(decoded)
+			}
 			if marshalErr != nil {
 				return nil, fmt.Errorf("serialize request body: %w", marshalErr)
 			}
@@ -894,6 +941,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		agentTaskRecoveryTried := false
 		wsPrevResponseRecoveryTried := false
 		wsInvalidEncryptedContentRecoveryTried := false
+		dropPreviousResponseID := func() {
+			delete(wsReqBody, "previous_response_id")
+			finalizeCodexInstructions(wsReqBody)
+		}
 		recoverPrevResponseNotFound := func(attempt int) bool {
 			if wsPrevResponseRecoveryTried {
 				return false
@@ -915,7 +966,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				return false
 			}
-			delete(wsReqBody, "previous_response_id")
+			dropPreviousResponseID()
 			wsPrevResponseRecoveryTried = true
 			logOpenAIWSModeInfo(
 				"reconnect_prev_response_recovery account_id=%d attempt=%d action=drop_previous_response_id retry=1 previous_response_id=%s previous_response_id_kind=%s",
@@ -952,7 +1003,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			previousResponseID := openAIWSPayloadString(wsReqBody, "previous_response_id")
 			hasFunctionCallOutput := HasFunctionCallOutput(wsReqBody)
 			if previousResponseID != "" && !hasFunctionCallOutput {
-				delete(wsReqBody, "previous_response_id")
+				dropPreviousResponseID()
 			}
 			wsInvalidEncryptedContentRecoveryTried = true
 			logOpenAIWSModeInfo(
@@ -977,6 +1028,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				c,
 				account,
 				wsReqBody,
+				body,
 				clientPromptCacheKey,
 				wsExecutionScope,
 				token,

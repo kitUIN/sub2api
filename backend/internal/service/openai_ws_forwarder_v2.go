@@ -22,6 +22,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	c *gin.Context,
 	account *Account,
 	reqBody map[string]any,
+	requestJSON []byte,
 	clientPromptCacheKey string,
 	executionScope string,
 	token string,
@@ -82,13 +83,17 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	}
 	_, hasTools := payload["tools"]
 	debugEnabled := isOpenAIWSModeDebugEnabled()
-	payloadBytes := -1
-	resolvePayloadBytes := func() int {
-		if payloadBytes >= 0 {
-			return payloadBytes
-		}
-		payloadBytes = len(payloadAsJSONBytes(payload))
-		return payloadBytes
+	// Encode the final frame once, after applying retry and metadata changes.
+	// Never send the previous attempt's JSON directly: its parent, rejected
+	// fields and encrypted items may no longer be valid.
+	var frame json.RawMessage
+	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+		frame, err = marshalCodexCachePreservingRequest(requestJSON, payload)
+	} else {
+		frame, err = json.Marshal(payload)
+	}
+	if err != nil {
+		return nil, wrapOpenAIWSFallback("encode_request", err)
 	}
 	streamValue := "-"
 	if raw, ok := payload["stream"]; ok {
@@ -105,7 +110,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			attempt,
 			payloadEventType,
 			normalizeOpenAIWSLogValue(strings.Join(sortedKeys(payload), ",")),
-			resolvePayloadBytes(),
+			len(frame),
 			normalizeOpenAIWSLogValue(summarizeOpenAIWSPayloadKeySizes(payload, openAIWSPayloadKeySizeTopN)),
 			normalizeOpenAIWSLogValue(summarizeOpenAIWSInput(payload["input"])),
 			streamValue,
@@ -339,7 +344,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		ctx,
 		lease,
 		decision,
-		payload,
+		frame,
 		previousResponseID,
 		reqBody,
 		account,
@@ -349,14 +354,14 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
-	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
+	if err := lease.WriteJSONWithContextTimeout(ctx, frame, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
 			"write_request_fail account_id=%d conn_id=%s cause=%s payload_bytes=%d",
 			account.ID,
 			connID,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
-			resolvePayloadBytes(),
+			len(frame),
 		)
 		return nil, wrapOpenAIWSFallback("write_request", err)
 	}
@@ -366,7 +371,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			account.ID,
 			connID,
 			reqStream,
-			resolvePayloadBytes(),
+			len(frame),
 			truncateOpenAIWSLogValue(previousResponseID, openAIWSIDValueMaxLen),
 		)
 	}

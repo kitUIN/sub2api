@@ -205,7 +205,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	defer func() { _ = clientConn.CloseNow() }()
 
 	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[{"role":"user","content":"first"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","instructions":"first turn rules","input":[{"role":"user","content":"first"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -216,7 +216,7 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	require.Equal(t, "response.completed", gjson.GetBytes(completed, "type").String())
 
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","prompt_cache_key":"client-session","client_metadata":{"session_id":"client-session","thread_id":"client-thread"},"input":[{"type":"function_call_output","call_id":"call_1","output":"second"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","instructions":"second turn rules","prompt_cache_key":"client-session","client_metadata":{"session_id":"client-session","thread_id":"client-thread"},"input":[{"type":"function_call_output","call_id":"call_1","output":"second"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -229,10 +229,43 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	_ = clientConn.Close(websocket.StatusNormalClosure, "done")
 
 	select {
+	case proxyErr := <-serverErrCh:
+		require.NoError(t, proxyErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for replacement-account completion")
+	}
+	require.Len(t, upstream.bodies, 3)
+	requireCodexDeveloperInstructions(t, upstream.bodies[0], 1, "first turn rules")
+	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "client-session"), gjson.GetBytes(upstream.bodies[1], "client_metadata.session_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[1], "client_metadata.thread_id").String())
+
+	finalBody := upstream.bodies[2]
+	require.Equal(t, "account-b", upstream.requests[2].Header.Get("chatgpt-account-id"))
+	require.False(t, gjson.GetBytes(finalBody, "previous_response_id").Exists())
+	require.Zero(t, strings.Count(string(finalBody), "first turn rules"), "previous turn instructions carried over")
+	require.Equal(t, 1, strings.Count(string(finalBody), "second turn rules"))
+	requireCodexDeveloperInstructions(t, finalBody, 0, defaultCodexSynthInstructions("gpt-5.6-sol"))
+	requireCodexDeveloperInstructions(t, finalBody, 1, "second turn rules")
+	finalInput := gjson.GetBytes(finalBody, "input").Array()
+	require.Len(t, finalInput, 6)
+	require.Equal(t, "first", finalInput[2].Get("content").String())
+	require.Equal(t, "assistant", finalInput[3].Get("role").String())
+	require.Equal(t, "first-ok", finalInput[3].Get("content.0.text").String())
+	require.Equal(t, "function_call", finalInput[4].Get("type").String())
+	require.Equal(t, "call_1", finalInput[4].Get("call_id").String())
+	require.Equal(t, "function_call_output", finalInput[5].Get("type").String())
+	require.Equal(t, "call_1", finalInput[5].Get("call_id").String())
+	require.Equal(t, "second", finalInput[5].Get("output").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "session", "client-session"), gjson.GetBytes(finalBody, "client_metadata.session_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "thread", "client-thread"), gjson.GetBytes(finalBody, "client_metadata.thread_id").String())
+	require.Empty(t, upstream.requests[2].Header.Get(openAIWSTurnStateHeader))
+
+	select {
 	case retryPayload := <-failoverCh:
 		require.NotEmpty(t, retryPayload)
 		require.False(t, gjson.GetBytes(retryPayload, "previous_response_id").Exists())
 		require.Equal(t, "gpt-5.6-sol", gjson.GetBytes(retryPayload, "model").String())
+		require.Equal(t, "second turn rules", gjson.GetBytes(retryPayload, "instructions").String())
 		input := gjson.GetBytes(retryPayload, "input")
 		require.True(t, input.IsArray())
 		require.Len(t, input.Array(), 4)
@@ -246,25 +279,16 @@ func TestOpenAIWSHTTPBridgeLaterTurn429RetriesCurrentTurnOnReplacementAccount(t 
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for current-turn failover")
 	}
-
-	select {
-	case proxyErr := <-serverErrCh:
-		require.NoError(t, proxyErr)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for replacement-account completion")
-	}
-	require.Len(t, upstream.bodies, 3)
-	require.Contains(t, string(upstream.bodies[0]), "first")
-	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "client-session"), gjson.GetBytes(upstream.bodies[1], "client_metadata.session_id").String())
-	require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[1], "client_metadata.thread_id").String())
-	require.NotContains(t, string(upstream.bodies[2]), "previous_response_id")
-	require.Contains(t, string(upstream.bodies[2]), "second")
-	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "session", "client-session"), gjson.GetBytes(upstream.bodies[2], "client_metadata.session_id").String())
-	require.Equal(t, scopeCodexAccountIdentityValue(&nextAccount, 0, "thread", "client-thread"), gjson.GetBytes(upstream.bodies[2], "client_metadata.thread_id").String())
-	require.Empty(t, upstream.requests[2].Header.Get(openAIWSTurnStateHeader))
 }
 
 func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHistory(t *testing.T) {
+	for _, model := range []string{"gpt-5.6-sol", "gpt-6.3-astra"} {
+		t.Run(model, func(t *testing.T) { checkCodexBridgeCompaction(t, model) })
+	}
+}
+
+func checkCodexBridgeCompaction(t *testing.T, model string) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	cfg := &config.Config{}
@@ -356,7 +380,7 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 
 	// Turn 1: delegated session starts in window-0 with create_thread (no call_id).
 	writeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","input":[{"type":"function_call_output","name":"create_thread","output":"delegated task"},{"role":"user","content":"first-window-msg"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","input":[{"type":"function_call_output","name":"create_thread","output":"delegated task"},{"role":"user","content":"first-window-msg"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -368,7 +392,7 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 
 	// Turn 2: normal tool continuation in window-0.
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_first","input":[{"type":"function_call_output","call_id":"call_1","output":"tool-ok"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","previous_response_id":"resp_first","input":[{"type":"function_call_output","call_id":"call_1","output":"tool-ok"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -381,7 +405,7 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 	// Turn 3: context compaction replaces history, omits previous_response_id,
 	// retains create_thread (without call_id), and rotates window_id to window-1.
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","client_metadata":{"x-codex-turn-metadata":"{\"window_id\":\"window-1\"}"},"input":[{"type":"function_call_output","name":"create_thread","output":"delegated task"},{"role":"user","content":"compacted-summary"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","client_metadata":{"x-codex-turn-metadata":"{\"window_id\":\"window-1\"}"},"input":[{"type":"function_call_output","name":"create_thread","output":"delegated task"},{"role":"user","content":"compacted-summary"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -394,7 +418,7 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 	// Turn 4: follow-up turn in window-1 omitting client_metadata must stay in window-1
 	// and stitch only from Turn 3's compacted root.
 	writeCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"gpt-5.6-sol","previous_response_id":"resp_third","input":[{"role":"user","content":"after-compaction"}]}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"`+model+`","previous_response_id":"resp_third","input":[{"role":"user","content":"after-compaction"}]}`))
 	cancel()
 	require.NoError(t, err)
 
@@ -416,6 +440,7 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 	// Turn 2 stitched Turn 1 history + call_1 + tool-ok.
 	require.Contains(t, string(upstream.bodies[1]), "first-window-msg")
 	require.Contains(t, string(upstream.bodies[1]), "call_1")
+	require.Equal(t, 1, strings.Count(string(upstream.bodies[1]), "first-ok"))
 
 	// Turn 3 (compacted window-1) must NOT replay old window-0 history ("first-window-msg" or "call_1"),
 	// and must preserve frame-level window-1 instead of overwriting it with handshake window-0.
@@ -429,6 +454,8 @@ func TestOpenAIWSHTTPBridgeDelegatedSessionCompactionDoesNotReplayOldWindowHisto
 	require.NotContains(t, string(upstream.bodies[3]), "first-window-msg")
 	require.NotContains(t, string(upstream.bodies[3]), "call_1")
 	require.Contains(t, string(upstream.bodies[3]), "compacted-summary")
+	require.NotContains(t, string(upstream.bodies[3]), "first-ok")
+	require.Equal(t, 1, strings.Count(string(upstream.bodies[3]), "third-ok"))
 	require.Contains(t, string(upstream.bodies[3]), "after-compaction")
 	require.Equal(t, scopedWindow1, gjson.Get(gjson.GetBytes(upstream.bodies[3], "client_metadata.x-codex-turn-metadata").String(), "window_id").String())
 }

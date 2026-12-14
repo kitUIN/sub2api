@@ -331,18 +331,14 @@ gateway:
   # 默认 false：保持纯文本 Codex 请求不被改写；客户端显式提供 image_generation tool 时，
   # 仍会在分组允许图片生成的情况下正常转发。
   codex_image_generation_bridge_enabled: false
-  # Optional: template file used to build the final top-level Codex `instructions`.
-  # 可选：用于构建最终 Codex 顶层 `instructions` 的模板文件路径。
+  # Optional instruction template for the /v1/messages -> Responses/Codex bridge.
+  # 可选：用于 /v1/messages -> Responses/Codex 转换链路的指令模板。
+  # Non-compact requests send the rendered text as a leading developer message.
+  # GPT-6.2+ only replaces the initial policy, leaving later guidance in place.
+  # 非 compact 请求将渲染结果放入 input 前导 developer 消息。
+  # GPT-6.2 及以上仅替换开头的指令，保留后续历史中的指令位置。
   #
-  # This is applied on the `/v1/messages -> Responses/Codex` conversion path,
-  # after Claude `system` has already been normalized into Codex `instructions`.
-  # 该模板作用于 `/v1/messages -> Responses/Codex` 转换链路，且发生在 Claude `system`
-  # 已经被归一化为 Codex `instructions` 之后。
-  #
-  # The template can reference:
-  # GPT-6.2 and later render this template in the leading developer message in input.
-  # GPT-6.2 及以上版本将模板渲染在 input 开头的 developer 消息中，以便复用前缀。
-  # 模板可引用：
+  # The template can reference / 模板可引用：
   # - {{ .ExistingInstructions }} : converted client instructions/system
   # - {{ .OriginalModel }}        : original requested model
   # - {{ .NormalizedModel }}      : normalized routing model

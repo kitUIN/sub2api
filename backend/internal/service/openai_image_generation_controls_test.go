@@ -125,8 +125,12 @@ func TestOpenAIGatewayServiceForward_CodexImageInjectionRespectsGroupCapability(
 				expectedLiteHeader = "true"
 			}
 			require.Equal(t, expectedLiteHeader, upstream.lastReq.Header.Get(responsesLiteHeader))
-			instructions := gjson.GetBytes(upstream.lastBody, "instructions").String()
-			require.Equal(t, tt.wantInjected, strings.Contains(instructions, "image_generation"))
+			require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+			require.Equal(t, tt.wantInjected, strings.Contains(string(upstream.lastBody), codexImageGenerationBridgeMarker))
+			if tt.wantInjected {
+				require.Equal(t, "developer", gjson.GetBytes(upstream.lastBody, "input.0.role").String())
+				require.Contains(t, gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String(), codexImageGenerationBridgeMarker)
+			}
 			toolChoice := gjson.GetBytes(upstream.lastBody, "tool_choice")
 			require.Equal(t, tt.wantInjected, toolChoice.Exists())
 			if tt.wantInjected {
@@ -311,8 +315,9 @@ func TestOpenAIGatewayServiceForward_ChannelBridgeOverrideEnablesCodexInjection(
 	require.NotNil(t, upstream.lastReq)
 	require.True(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="image_generation")`).Exists())
 	require.Equal(t, "auto", gjson.GetBytes(upstream.lastBody, "tool_choice").String())
-	instructions := gjson.GetBytes(upstream.lastBody, "instructions").String()
-	require.Contains(t, instructions, "image_generation")
+	require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+	require.Equal(t, "developer", gjson.GetBytes(upstream.lastBody, "input.0.role").String())
+	require.Contains(t, gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String(), codexImageGenerationBridgeMarker)
 }
 
 func TestOpenAIGatewayServiceForward_CodexBridgeDoesNotInjectHostedToolAlongsideImageGenNamespace(t *testing.T) {
@@ -396,7 +401,7 @@ func TestOpenAIGatewayServiceForward_CodexBridgePreservesImageGenFunction(t *tes
 			require.True(t, hasCodexImageGenerationFunctionTool(forwarded))
 			require.False(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="image_generation")`).Exists())
 			require.False(t, gjson.GetBytes(upstream.lastBody, "tool_choice").Exists())
-			require.NotContains(t, gjson.GetBytes(upstream.lastBody, "instructions").String(), codexImageGenerationBridgeMarker)
+			require.NotContains(t, string(upstream.lastBody), codexImageGenerationBridgeMarker)
 		})
 	}
 }
@@ -422,6 +427,97 @@ func TestOpenAIGatewayServiceForward_CodexBridgePreservesExistingToolChoice(t *t
 	require.NotNil(t, result)
 	require.NotNil(t, upstream.lastReq)
 	require.Equal(t, "image_generation", gjson.GetBytes(upstream.lastBody, "tool_choice.type").String())
+}
+
+func TestOpenAIGatewayServiceForward_CodexBridgePreservesPromptArray(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "missing input", want: "draw from prompt"},
+		{name: "null input", input: `,"input":null`, want: "draw from prompt"},
+		{name: "explicit input", input: `,"input":"draw from input"`, want: "draw from input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"resp_test","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
+			}}
+			svc := newOpenAIImageGenerationControlTestService(upstream)
+			svc.cfg.Gateway.CodexImageGenerationBridgeEnabled = true
+			c, _ := newOpenAIImageGenerationControlTestContext(true, "codex_cli_rs/0.98.0")
+			account := newOpenAIImageGenerationControlTestAccount()
+			account.Type = AccountTypeOAuth
+			account.Credentials = map[string]any{"access_token": "oauth-token"}
+			body := []byte(`{"model":"gpt-5.4","prompt":[{"type":"message","role":"user","content":"draw from prompt"}]` + tc.input + `}`)
+
+			_, err := svc.Forward(context.Background(), c, account, body)
+			require.NoError(t, err)
+			require.False(t, gjson.GetBytes(upstream.lastBody, "prompt").Exists())
+			require.Equal(t, tc.want, gjson.GetBytes(upstream.lastBody, `input.#(role=="user").content`).String())
+			require.Contains(t, string(upstream.lastBody), codexImageGenerationBridgeMarker)
+		})
+	}
+}
+
+func TestOpenAIGatewayServiceForward_CodexImageMarkersDeduplicateOnlyInstructions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, mode := range []struct {
+		name, model, marker, instruction string
+	}{
+		{"bridge", "gpt-5.4", codexImageGenerationBridgeMarker, codexImageGenerationBridgeText},
+		{"spark", "gpt-5.3-codex-spark", codexSparkImageUnsupportedMarker, codexSparkImageUnsupportedText},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, input, instructions, want string
+			}{
+				{"user quote", `[{"role":"user","content":"MARKER"}]`, "", mode.instruction},
+				{"tool quote", `[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"MARKER"}]`, "", mode.instruction},
+				{"developer", `[{"role":"developer","content":[{"type":"input_text","text":"existing MARKER"}]}]`, "", "existing " + mode.marker},
+				{"system", `[{"role":"system","content":"existing MARKER"}]`, "", "existing " + mode.marker},
+				{"top level", `[{"role":"user","content":"hi"}]`, `,"instructions":"existing MARKER"`, "existing " + mode.marker},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					upstream := &httpUpstreamRecorder{resp: &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"id":"resp_test","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
+					}}
+					svc := newOpenAIImageGenerationControlTestService(upstream)
+					svc.cfg.Gateway.CodexImageGenerationBridgeEnabled = true
+					c, _ := newOpenAIImageGenerationControlTestContext(true, "codex_cli_rs/0.98.0")
+					account := newOpenAIImageGenerationControlTestAccount()
+					account.Type = AccountTypeOAuth
+					account.Credentials = map[string]any{"access_token": "oauth-token"}
+					body := strings.ReplaceAll(`{"model":"`+mode.model+`","input":`+tc.input+tc.instructions+`}`, "MARKER", mode.marker)
+
+					_, err := svc.Forward(context.Background(), c, account, []byte(body))
+					require.NoError(t, err)
+					var carrierTexts []string
+					for _, item := range gjson.GetBytes(upstream.lastBody, "input").Array() {
+						if item.Get("role").String() != "developer" {
+							continue
+						}
+						content := item.Get("content")
+						if content.IsArray() {
+							content = content.Get("0.text")
+						}
+						if strings.Contains(content.String(), mode.marker) {
+							carrierTexts = append(carrierTexts, content.String())
+						}
+					}
+					require.Equal(t, []string{tc.want}, carrierTexts)
+					if tc.name == "tool quote" {
+						require.Equal(t, mode.marker, gjson.GetBytes(upstream.lastBody, `input.#(type=="function_call_output").output`).String())
+					}
+				})
+			}
+		})
+	}
 }
 
 // 国产原生 Responses 账号（Kimi / DeepSeek / MiniMax）在桥接由渠道级开关或全局开关
@@ -487,7 +583,7 @@ func TestOpenAIGatewayServiceForward_CodexBridgeSkipsNativeCNResponsesAccounts(t
 				require.NotNil(t, upstream.lastReq)
 				require.Falsef(t, gjson.GetBytes(upstream.lastBody, `tools.#(type=="image_generation")`).Exists(), "image_generation tool injected into %s upstream body", platform)
 				require.Falsef(t, gjson.GetBytes(upstream.lastBody, "tool_choice").Exists(), "tool_choice injected into %s upstream body", platform)
-				require.NotContains(t, gjson.GetBytes(upstream.lastBody, "instructions").String(), codexImageGenerationBridgeMarker)
+				require.NotContains(t, string(upstream.lastBody), codexImageGenerationBridgeMarker)
 				require.Equal(t, "shell", gjson.GetBytes(upstream.lastBody, "tools.0.name").String())
 			})
 		}

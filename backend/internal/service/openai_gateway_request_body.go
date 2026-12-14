@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -1731,16 +1734,19 @@ func normalizeOpenAIOAuthResponsesCompatibilityFields(reqBody map[string]any) bo
 		if !ok {
 			continue
 		}
-		if _, exists := item["internal_chat_message_metadata_passthrough"]; exists {
-			delete(item, "internal_chat_message_metadata_passthrough")
+		if _, exists := item[openAIInternalMessageMetadata]; exists {
+			delete(item, openAIInternalMessageMetadata)
 			changed = true
 		}
 	}
 	return changed
 }
 
+const openAIInternalMessageMetadata = "internal_chat_message_metadata_passthrough"
+
 func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, error) {
-	if len(body) == 0 {
+	if !bytes.Contains(body, []byte(`"prompt"`)) && !bytes.Contains(body, []byte(`"commands"`)) &&
+		!bytes.Contains(body, []byte(`"`+openAIInternalMessageMetadata+`"`)) && !JSONMayEscapePlainASCII(body) {
 		return body, false, nil
 	}
 	normalized := body
@@ -1775,7 +1781,7 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 	if !input.IsArray() {
 		return normalized, changed, nil
 	}
-	const field = "internal_chat_message_metadata_passthrough"
+	const field = openAIInternalMessageMetadata
 	hasMetadata := false
 	input.ForEach(func(_, item gjson.Result) bool {
 		hasMetadata = item.IsObject() && item.Get(field).Exists()
@@ -1818,15 +1824,34 @@ func normalizeGPT63ResponsesRequest(body []byte, model string) ([]byte, error) {
 }
 
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
-	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "") || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
+	if !openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
+		return body, false, nil
+	}
+	var include, reasoning gjson.Result
+	var fields []string
+	parseRawJSONView(body).ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "reasoning":
+			if !reasoning.Exists() {
+				reasoning = value
+			}
+		case "include":
+			if !include.Exists() {
+				include = value
+			}
+		case "temperature", "top_p", "top_logprobs", "logprobs":
+			if !slices.Contains(fields, key.Str) {
+				fields = append(fields, key.Str)
+			}
+		}
+		return true
+	})
+	if reasoning.Get("effort").String() == "none" {
 		return body, false, nil
 	}
 	out := body
 	changed := false
-	for _, key := range []string{"temperature", "top_p", "top_logprobs", "logprobs"} {
-		if !gjson.GetBytes(out, key).Exists() {
-			continue
-		}
+	for _, key := range fields {
 		var err error
 		out, err = sjson.DeleteBytes(out, key)
 		if err != nil {
@@ -1834,7 +1859,7 @@ func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, er
 		}
 		changed = true
 	}
-	if include := gjson.GetBytes(out, "include"); include.IsArray() {
+	if include.IsArray() {
 		items := include.Array()
 		for i := len(items) - 1; i >= 0; i-- {
 			if items[i].String() != "message.output_text.logprobs" {
@@ -1991,14 +2016,9 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		}
 		normalized = oauthBody
 		changed = changed || oauthChanged
-		for _, field := range openAIChatGPTInternalUnsupportedFields {
-			if !gjson.GetBytes(normalized, field).Exists() {
-				continue
-			}
-			next, deleteErr := sjson.DeleteBytes(normalized, field)
-			if deleteErr != nil {
-				return body, false, fmt.Errorf("normalize websocket body delete %s: %w", field, deleteErr)
-			}
+		if next, removed, err := removeOpenAIChatGPTUnsupportedFields(normalized); err != nil {
+			return body, false, err
+		} else if removed {
 			normalized = next
 			changed = true
 		}
@@ -2079,6 +2099,26 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 	return normalized, changed, nil
 }
 
+// 在一次遍历中跳过大 input 和 tools，仅记录待删除的顶层字段。
+func removeOpenAIChatGPTUnsupportedFields(body []byte) ([]byte, bool, error) {
+	var fields []string
+	parseRawJSONView(body).ForEach(func(key, _ gjson.Result) bool {
+		if slices.Contains(openAIChatGPTInternalUnsupportedFields, key.Str) && !slices.Contains(fields, key.Str) {
+			fields = append(fields, key.Str)
+		}
+		return true
+	})
+	out := body
+	for _, field := range fields {
+		var err error
+		out, err = sjson.DeleteBytes(out, field)
+		if err != nil {
+			return body, false, fmt.Errorf("remove unsupported ChatGPT field %s: %w", field, err)
+		}
+	}
+	return out, len(fields) > 0, nil
+}
+
 // normalizeOpenAIPassthroughOAuthBody 将透传 OAuth 请求体收敛为旧链路关键行为：
 // 1) 删除 ChatGPT internal API 不支持的顶层 Responses 参数
 // 2) store=false 3) 非 compact 保持 stream=true；compact 强制 stream=false
@@ -2098,14 +2138,9 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 		changed = true
 	}
 
-	for _, field := range openAIChatGPTInternalUnsupportedFields {
-		if value := gjson.GetBytes(normalized, field); !value.Exists() {
-			continue
-		}
-		next, err := sjson.DeleteBytes(normalized, field)
-		if err != nil {
-			return body, false, fmt.Errorf("normalize passthrough body delete %s: %w", field, err)
-		}
+	if next, removed, err := removeOpenAIChatGPTUnsupportedFields(normalized); err != nil {
+		return body, false, err
+	} else if removed {
 		normalized = next
 		changed = true
 	}
@@ -3262,9 +3297,24 @@ func isEmptyBase64DataURI(raw string) bool {
 	return true
 }
 
+// 直接从现有请求字节解码，避免流式 Decoder 先缓存整份请求。
+// 保持 UseNumber 的数字原文和 v1 对重复键、转义字符的处理。
+var openAIRequestDecodeOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(),
+	jsonv2.WithUnmarshalers(jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *any) error {
+		if dec.PeekKind() != '0' {
+			return errors.ErrUnsupported
+		}
+		raw, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		*dst = json.Number(raw)
+		return nil
+	})))
+
 func getOpenAIRequestBodyMap(_ *gin.Context, body []byte) (map[string]any, error) {
 	var reqBody map[string]any
-	if err := decodeOpenAIJSONUseNumber(body, &reqBody); err != nil {
+	if err := jsonv2.Unmarshal(body, &reqBody, openAIRequestDecodeOptions); err != nil {
 		return nil, fmt.Errorf("parse request: %w", err)
 	}
 	return reqBody, nil
