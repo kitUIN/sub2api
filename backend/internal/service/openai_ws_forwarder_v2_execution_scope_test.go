@@ -177,8 +177,8 @@ func TestOpenAIGatewayService_Forward_WSv2_ExecutionScopeUsesOriginalIdentity(t 
 	cA, rawA := forward("session-a", plainBody)
 	cB, rawB := forward("session-b", plainBody)
 
-	scopeA, _ := resolveOpenAIWSExecutionScope(cA, rawA, apiKeyID)
-	scopeB, _ := resolveOpenAIWSExecutionScope(cB, rawB, apiKeyID)
+	scopeA := resolveOpenAIWSOneShotStateScope(cA, rawA, apiKeyID)
+	scopeB := resolveOpenAIWSOneShotStateScope(cB, rawB, apiKeyID)
 	require.NotEmpty(t, scopeA)
 	require.NotEqual(t, scopeA, scopeB, "不同 session_id 的会话必须落在不同的作用域")
 	_, boundA := stateStore.GetSessionTurnState(groupID, scopeA)

@@ -168,7 +168,7 @@ func isOpenAIWSIngressTurnRetryable(err error) bool {
 	if errors.Is(turnErr.cause, context.Canceled) || errors.Is(turnErr.cause, context.DeadlineExceeded) {
 		return false
 	}
-	if turnErr.wroteDownstream {
+	if turnErr.wroteDownstream || coderws.CloseStatus(turnErr.cause) == coderws.StatusServiceRestart {
 		return false
 	}
 	switch turnErr.stage {
@@ -200,6 +200,8 @@ func isOpenAIWSIngressPreviousResponseNotFound(err error) bool {
 	}
 	return !turnErr.wroteDownstream
 }
+
+const openAIWSRestartReason = "upstream service restarting; please reconnect"
 
 // NewOpenAIWSClientCloseError 创建一个客户端 WS 关闭错误。
 func NewOpenAIWSClientCloseError(statusCode coderws.StatusCode, reason string, err error) error {

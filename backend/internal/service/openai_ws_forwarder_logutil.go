@@ -38,11 +38,22 @@ func truncateOpenAIWSLogValue(value string, maxLen int) string {
 	return normalized[:maxLen] + "..."
 }
 
+func openAIWSIdentityForLog(value string) string {
+	return truncateOpenAIWSLogValue(DeriveSessionHashFromSeed(value), 12)
+}
+
 func openAIWSHeaderValueForLog(headers http.Header, key string) string {
 	if headers == nil {
 		return "-"
 	}
-	return truncateOpenAIWSLogValue(headers.Get(key), openAIWSHeaderValueMaxLen)
+	value := strings.TrimSpace(headers.Get(key))
+	switch strings.ToLower(key) {
+	case "session_id", "session-id", "conversation_id", "thread-id", "x-codex-window-id":
+		return openAIWSIdentityForLog(value)
+	case "authorization", "cookie", "x-api-key":
+		return "-"
+	}
+	return truncateOpenAIWSLogValue(value, openAIWSHeaderValueMaxLen)
 }
 
 func hasOpenAIWSHeader(headers http.Header, key string) bool {

@@ -75,7 +75,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// 仅在真正走 WSv2 上游时解析作用域，避免 HTTP 路径反复扫描大请求体。
 	var wsExecutionScope string
 	if wsDecision.Transport == OpenAIUpstreamTransportResponsesWebsocketV2 {
-		wsExecutionScope, _ = resolveOpenAIWSExecutionScope(c, body, apiKeyID)
+		wsExecutionScope = resolveOpenAIWSOneShotStateScope(c, body, apiKeyID)
 	}
 	logCodexCLIOnlyDetection(ctx, c, account, apiKeyID, restrictionResult, body)
 	if restrictionResult.Enabled && !restrictionResult.Matched {

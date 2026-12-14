@@ -224,18 +224,10 @@ func TestResolveOpenAIWSExecutionScope(t *testing.T) {
 	require.NotEqual(t, byThread, byScorer, "无线程元数据的子智能体请求不得与用户 turn 同键")
 	require.NotEqual(t, byMemory, byScorer)
 
-	sessionOnly := map[string]string{"session-id": "root-session"}
-	bySession, threadID := resolveOpenAIWSExecutionScope(newOpenAIWSExecutionScopeTestContext(sessionOnly), bodyFirst, 11)
-	require.Len(t, bySession, 16)
-	require.Equal(t, "", threadID)
-	require.NotEqual(t, byThread, bySession, "线程标识优先于会话标识")
-	require.Equal(t, bySession, scopeOf(sessionOnly, bodyRetry, 11))
-	require.NotEqual(t, bySession, scopeOf(sessionOnly, bodyFirst, 12))
-	sessionMemory := []byte(`{"type":"response.create","input":"hi","client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"memory\"}"}}`)
-	require.NotEqual(t, bySession, scopeOf(sessionOnly, sessionMemory, 11), "只有会话标识时记忆整理也单独成道")
-
-	byCacheKey := scopeOf(nil, []byte(`{"type":"response.create","prompt_cache_key":"cache-1","input":"hi"}`), 11)
-	require.Len(t, byCacheKey, 16)
+	for _, header := range []string{"session-id", "session_id", "conversation_id", "x-client-request-id"} {
+		require.Empty(t, scopeOf(map[string]string{header: "root-session"}, bodyFirst, 11), header)
+	}
+	require.Empty(t, scopeOf(nil, []byte(`{"type":"response.create","prompt_cache_key":"cache-1","input":"hi"}`), 11))
 
 	require.Equal(t, "", scopeOf(nil, bodyFirst, 11), "只有请求内容时不得产生执行作用域")
 	nilScope, nilThread := resolveOpenAIWSExecutionScope(nil, bodyFirst, 11)

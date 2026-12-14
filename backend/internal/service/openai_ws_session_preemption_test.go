@@ -205,7 +205,17 @@ func TestOpenAIWSSessionPreemptContextEligibilityAndLocalCancellation(t *testing
 	_, sessionConnExists := stateStore.GetSessionConn(7, "sess")
 	require.False(t, turnStateExists)
 	require.False(t, sessionConnExists)
+	stateStore.BindSessionTurnState(7, "sess", "turn-new", time.Hour)
+	stateStore.BindSessionConn(7, "sess", "conn-new", time.Hour)
+	openAIWSIngressOwner(firstCtx).whileActive(func() {
+		stateStore.BindSessionTurnState(7, "sess", "turn-stale", time.Hour)
+		stateStore.BindSessionConn(7, "sess", "conn-stale", time.Hour)
+	})
 	firstCleanup()
+	gotState, _ := stateStore.GetSessionTurnState(7, "sess")
+	gotConn, _ := stateStore.GetSessionConn(7, "sess")
+	require.Equal(t, "turn-new", gotState)
+	require.Equal(t, "conn-new", gotConn)
 	secondCleanup()
 }
 
@@ -215,6 +225,7 @@ func TestOpenAIWSIngressSessionPreemptionSurvivesNestedForwardCleanup(t *testing
 	newContext := func() *gin.Context {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		c.Request.Header.Set(openAIWSThreadIDHeader, "thread-a")
 		c.Set("api_key", &APIKey{ID: 11, GroupID: &groupID})
 		return c
 	}
@@ -253,6 +264,7 @@ func TestOpenAIWSIngressSessionPreemptionRespectsResolvedMode(t *testing.T) {
 	newContext := func() *gin.Context {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		c.Request.Header.Set(openAIWSThreadIDHeader, "thread-a")
 		c.Set("api_key", &APIKey{ID: 11, GroupID: &groupID})
 		return c
 	}
@@ -297,7 +309,7 @@ func TestOpenAIWSIngressSessionPreemptionRespectsResolvedMode(t *testing.T) {
 	)
 	require.True(t, armed)
 	defer replacementCleanup()
-	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(sharedCtx)), "ctx_pool must retain shared-session preemption")
+	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(sharedCtx)), "ctx_pool must retain same-thread preemption")
 }
 
 func TestOpenAIWSSessionPreemptRemoteClaimAndStaleReleaseAreAtomic(t *testing.T) {
@@ -345,6 +357,7 @@ func TestOpenAIWSHTTPBridgeSessionPreemptionEligibility(t *testing.T) {
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 				c.Request.Header.Set("session-id", "shared-session")
+				c.Request.Header.Set(openAIWSThreadIDHeader, "thread-a")
 				c.Set("api_key", &APIKey{ID: 11, GroupID: &groupID})
 				return c
 			}
@@ -533,4 +546,41 @@ func TestOpenAIWSIngressSessionPreemptionClaimsRemoteOwnerByExecutionScope(t *te
 	_, legacyKeyed := stub.owners[stub.key(7, openAIWSSessionPreemptCacheHash(11, legacy))]
 	require.True(t, scoped, "remote owner must be claimed under the execution scope")
 	require.False(t, legacyKeyed, "remote owner must not be claimed under the legacy session hash")
+}
+
+func TestOpenAIWSIngressWeakIdentityIsStickyButNeverOwnsExecution(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	for _, header := range []string{"", "session-id", "session_id", "conversation_id"} {
+		t.Run("cache+"+header, func(t *testing.T) {
+			cache := &openAIWSSessionPreemptCacheStub{GatewayCache: &stubGatewayCache{}}
+			groupID := int64(7)
+			svc := &OpenAIGatewayService{cache: cache}
+			var sticky string
+			for _, kind := range []string{"turn", "turn", "memory", "btw"} {
+				c := newOpenAIWSPreemptCodexContext(11, "")
+				c.Request.Header.Del("session-id")
+				if header != "" {
+					c.Request.Header.Set(header, "shared")
+				}
+				c.Request.Header.Set(openAIWSTurnMetadataHeader, `{"request_kind":"`+kind+`"}`)
+				body := []byte(`{"type":"response.create","prompt_cache_key":"prefix","input":"` + kind + `"}`)
+				hash := svc.GenerateSessionHash(c, body)
+				require.NotEmpty(t, hash)
+				if sticky == "" {
+					sticky = hash
+					require.NoError(t, svc.BindStickySession(c.Request.Context(), &groupID, hash, account.ID))
+				}
+				require.Equal(t, sticky, hash)
+				bound, err := svc.getStickySessionAccountID(c.Request.Context(), &groupID, hash)
+				require.NoError(t, err)
+				require.Equal(t, account.ID, bound)
+				_, cleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(context.Background(), c, account, body)
+				defer cleanup()
+				require.False(t, armed)
+			}
+			require.Empty(t, svc.openaiWSSessionPreemptions.active)
+			require.Empty(t, cache.owners)
+		})
+	}
 }

@@ -1543,6 +1543,9 @@ func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTur
 		return 0, "", false
 	}
 	if !exit.Graceful && exit.Stage == "read_upstream" {
+		if coderws.CloseStatus(exit.Err) == coderws.StatusServiceRestart {
+			return coderws.StatusServiceRestart, openAIWSRestartReason, true
+		}
 		return coderws.StatusInternalError, "upstream websocket proxy failed", true
 	}
 	return 0, "", false

@@ -51,8 +51,8 @@ func resolveOpenAIWSClientThreadID(c *gin.Context, body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	if id := strings.TrimSpace(gjson.GetBytes(body, "client_metadata.thread_id").String()); id != "" {
-		return id
+	if id := gjson.GetBytes(body, "client_metadata.thread_id"); id.Type == gjson.String && strings.TrimSpace(id.Str) != "" {
+		return strings.TrimSpace(id.Str)
 	}
 	return codexTurnMetadataThreadID(gjson.GetBytes(body, "client_metadata."+openAIWSTurnMetadataHeader).String())
 }
@@ -136,21 +136,28 @@ func openAIWSExecutionScopeSeed(apiKeyID int64, identity, value, lane string) st
 	return seed
 }
 
-// resolveOpenAIWSExecutionScope 派生 WS 接入用于抢占与会话级状态的执行作用域键，
-// 并一并返回解析到的线程标识供日志使用。身份只取客户端声明的线程标识或显式会话标识，
-// 不掺入请求内容，因此同线程重连在输入变化后仍命中同一键；键里带 API key，同组不同 key
-// 互不影响；同线程上与用户 turn 并发的独立请求按 resolveOpenAIWSExecutionLane 另成一道。
-// 两种身份都没有时返回空作用域：按请求内容推导的粘性种子只服务账号亲和，
-// 不是可靠身份，不参与抢占。
+// 只有客户端声明的线程和分道能跨连接标识一条执行流。会话头、缓存键和
+// 内容种子可以被并发请求共享，只能用于选路，不能用来接管另一条 WS。
 func resolveOpenAIWSExecutionScope(c *gin.Context, body []byte, apiKeyID int64) (scope, threadID string) {
+	threadID = resolveOpenAIWSClientThreadID(c, body)
+	if threadID == "" {
+		return "", ""
+	}
 	lane := resolveOpenAIWSExecutionLane(c, body)
-	if threadID = resolveOpenAIWSClientThreadID(c, body); threadID != "" {
-		scope, _ = deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, "thread", threadID, lane))
-		return scope, threadID
+	scope, _ = deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, "thread", threadID, lane))
+	return scope, threadID
+}
+
+// 单次 Forward 没有常驻客户端连接，保留已有的会话级续链键。它不参与 WS 抢占，
+// 只有显式线程才与原生 WS 共享状态。必须在账号身份改写前调用。
+func resolveOpenAIWSOneShotStateScope(c *gin.Context, body []byte, apiKeyID int64) string {
+	if scope, _ := resolveOpenAIWSExecutionScope(c, body, apiKeyID); scope != "" {
+		return scope
 	}
-	if sessionID := strings.TrimSpace(explicitOpenAIRequestSessionID(c, body)); sessionID != "" {
-		scope, _ = deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, "session", sessionID, lane))
-		return scope, ""
+	if sessionID := explicitOpenAIRequestSessionID(c, body); sessionID != "" {
+		lane := resolveOpenAIWSExecutionLane(c, body)
+		scope, _ := deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, "session", sessionID, lane))
+		return scope
 	}
-	return "", ""
+	return ""
 }

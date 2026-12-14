@@ -1959,12 +1959,13 @@ func newOpenAIWSHandlerTestServer(t *testing.T, h *OpenAIGatewayHandler, subject
 }
 
 type openAIResponsesWSUsageLogCase struct {
-	simpleModeRejectAtRead int64
-	compositeResolver      *service.CompositeRouteResolver
-	accountPlatform        string
-	closeReason            string
-	closeStatus            coderws.StatusCode
-	firstPayload           string
+	upstreamCloseAfterDelta coderws.StatusCode
+	simpleModeRejectAtRead  int64
+	compositeResolver       *service.CompositeRouteResolver
+	accountPlatform         string
+	closeReason             string
+	closeStatus             coderws.StatusCode
+	firstPayload            string
 	// midPayload 在首个 turn 完成后发送（如 session.update），上游桩会为它
 	// 回一个 response.completed，客户端按普通事件读取。
 	midPayload                string
@@ -2991,6 +2992,20 @@ func TestOpenAIResponsesWebSocket_FirstOutputTimeoutWithoutDownstreamReusesClien
 	require.NotContains(t, accountRepo.rateLimitedIDs, int64(9913), "healthy failover account must not be penalized")
 }
 
+func TestOpenAIResponsesWebSocket_UpstreamRestartAfterOutput(t *testing.T) {
+	for _, mode := range []string{service.OpenAIWSIngressModeCtxPool, service.OpenAIWSIngressModePassthrough} {
+		for _, status := range []coderws.StatusCode{coderws.StatusServiceRestart, coderws.StatusInternalError} {
+			t.Run(mode+"/"+status.String(), func(t *testing.T) {
+				runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+					ingressMode:             mode,
+					firstPayload:            `{"type":"response.create","model":"gpt-5.1","input":"test"}`,
+					upstreamCloseAfterDelta: status,
+				})
+			})
+		}
+	}
+}
+
 func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSUsageLogCase) openAIResponsesWSUsageLogResult {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -3041,6 +3056,14 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 				return
 			}
 			upstreamPayloadCh <- payload
+			if tc.upstreamCloseAfterDelta != 0 {
+				if err := conn.Write(r.Context(), coderws.MessageText, []byte(`{"type":"response.output_text.delta","delta":"partial"}`)); err != nil {
+					upstreamErrCh <- err
+					return
+				}
+				_ = conn.Close(tc.upstreamCloseAfterDelta, "upstream detail")
+				return
+			}
 			if turn == 1 && tc.afterFirstUpstreamRequest != nil {
 				if callbackErr := tc.afterFirstUpstreamRequest(channelSvc); callbackErr != nil {
 					upstreamErrCh <- callbackErr
@@ -3129,6 +3152,15 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, keyRepo, nil, nil, cfg, nil)
 	t.Cleanup(billingCacheSvc.Stop)
+	cache := &concurrencyCacheMock{
+		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
+			return true, nil
+		},
+		acquireAccountSlotFn: func(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
+			return true, nil
+		},
+	}
+	concurrencySvc := service.NewConcurrencyService(cache)
 	gatewaySvc := service.NewOpenAIGatewayService(
 		accountRepo,
 		usageRepo,
@@ -3139,7 +3171,7 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		nil,
 		cfg,
 		nil,
-		nil,
+		concurrencySvc,
 		service.NewBillingService(cfg, nil),
 		nil,
 		billingCacheSvc,
@@ -3154,21 +3186,13 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 		nil, // userPlatformQuotaRepo
 	)
 
-	cache := &concurrencyCacheMock{
-		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
-			return true, nil
-		},
-		acquireAccountSlotFn: func(ctx context.Context, accountID int64, maxConcurrency int, requestID string) (bool, error) {
-			return true, nil
-		},
-	}
 	h := &OpenAIGatewayHandler{
 		cfg:                 cfg,
 		compositeResolver:   tc.compositeResolver,
 		gatewayService:      gatewaySvc,
 		billingCacheService: billingCacheSvc,
 		apiKeyService:       &service.APIKeyService{},
-		concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(cache), SSEPingFormatNone, time.Second),
+		concurrencyHelper:   NewConcurrencyHelper(concurrencySvc, SSEPingFormatNone, time.Second),
 	}
 
 	apiKey := &service.APIKey{
@@ -3222,6 +3246,22 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	cancelWrite()
 	require.NoError(t, err)
 
+	if tc.upstreamCloseAfterDelta != 0 {
+		readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancelRead()
+		_, data, err := clientConn.Read(readCtx)
+		require.NoError(t, err)
+		require.Equal(t, "partial", gjson.GetBytes(data, "delta").String())
+		_, _, err = clientConn.Read(readCtx)
+		require.Equal(t, tc.upstreamCloseAfterDelta, coderws.CloseStatus(err))
+		require.NotContains(t, err.Error(), "upstream detail")
+		require.Eventually(t, func() bool {
+			return atomic.LoadInt32(&cache.releaseUserCalled) == 1 && atomic.LoadInt32(&cache.releaseAccountCalled) == 1
+		}, time.Second, 10*time.Millisecond)
+		require.Len(t, upstreamPayloadCh, 1, "do not replay a partially delivered generation")
+		require.Empty(t, usageRepo.created, "interrupted text turn must not be billed as completed")
+		return openAIResponsesWSUsageLogResult{}
+	}
 	if tc.closeReason == "" {
 		tc.closeReason = "not available for this group"
 	}

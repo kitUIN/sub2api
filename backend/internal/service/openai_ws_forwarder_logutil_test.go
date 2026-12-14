@@ -35,3 +35,13 @@ func TestResolveOpenAIWSSessionHeadersFallsBackToLegacyHeader(t *testing.T) {
 	require.Equal(t, "legacy-session", resolution.SessionID)
 	require.Equal(t, "header_session_id", resolution.SessionSource)
 }
+
+func TestOpenAIWSHeaderLogRedactsIdentity(t *testing.T) {
+	for _, name := range []string{"session_id", "Session-Id", "conversation_id", "Thread-Id", "X-Codex-Window-Id"} {
+		header := http.Header{}
+		header.Set(name, "private-identifier")
+		require.Equal(t, openAIWSIdentityForLog("private-identifier"), openAIWSHeaderValueForLog(header, name))
+		require.NotContains(t, openAIWSHeaderValueForLog(header, name), "private")
+	}
+	require.Equal(t, "-", openAIWSHeaderValueForLog(http.Header{"Authorization": {"Bearer private"}}, "Authorization"))
+}

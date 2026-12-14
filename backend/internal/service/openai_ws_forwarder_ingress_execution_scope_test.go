@@ -2,12 +2,11 @@ package service
 
 import (
 	"context"
-	"errors"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,85 +160,87 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StateBoundToExec
 	require.Equal(t, "turn-state-from-upstream", turnState)
 }
 
-// openAIWSGatedConn 是只回一个事件的假上游连接：收到请求后关闭 sent，
-// 事件要等 gate 打开才吐出，让用例精确控制“A 在飞时 B 接入”的先后。
-type openAIWSGatedConn struct {
-	mu       sync.Mutex
-	event    []byte
-	sent     chan struct{}
-	gate     chan struct{}
-	closed   bool
-	consumed bool
-}
-
-func newOpenAIWSGatedConn(event string) *openAIWSGatedConn {
-	return &openAIWSGatedConn{event: []byte(event), sent: make(chan struct{}), gate: make(chan struct{})}
-}
-
-func (c *openAIWSGatedConn) WriteJSON(ctx context.Context, value any) error {
-	_ = ctx
-	_ = value
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
-		return errOpenAIWSConnClosed
+// Use real websocket handshakes on both sides of ctx_pool. A is held after
+// response.created until B finishes, including a tool-result continuation.
+func TestOpenAIWSIngressParallelExecutions(t *testing.T) {
+	for _, tc := range []struct {
+		name, session, threadA, threadB, kindB string
+		preempt                                bool
+	}{
+		{"cache only", "", "", "", "", false},
+		{"shared session", "root", "", "", "", false},
+		{"side question", "root", "", "", "btw", false},
+		{"background", "root", "", "", "memory", false},
+		{"different threads", "root", "thread-a", "thread-b", "", false},
+		{"different lanes", "root", "thread-a", "thread-a", "memory", false},
+		{"same thread reconnect", "root", "thread-a", "thread-a", "turn", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runOpenAIWSExecutionPair(t, tc.session, tc.threadA, tc.threadB, tc.kindB, tc.preempt)
+		})
 	}
-	select {
-	case <-c.sent:
-	default:
-		close(c.sent)
-	}
-	return nil
 }
 
-func (c *openAIWSGatedConn) ReadMessage(ctx context.Context) ([]byte, error) {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil, errOpenAIWSConnClosed
-	}
-	if c.consumed {
-		c.mu.Unlock()
-		return nil, io.EOF
-	}
-	c.consumed = true
-	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.gate:
-	}
-	return c.event, nil
-}
-
-func (c *openAIWSGatedConn) Ping(ctx context.Context) error {
-	_ = ctx
-	return nil
-}
-
-func (c *openAIWSGatedConn) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
-	return nil
-}
-
-// runOpenAIWSCodexThreadPair 用 OAuth 账号（抢占只对 OAuth ctx_pool 生效）跑两条并发接入：
-// A 的请求发到上游后 B 才接入并立即完成，B 完成后才放行 A 的上游事件。
-// 返回 A 与 B 的服务端返回值、A 客户端读结果的错误。
-func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverErrs []error, aReadErr error) {
+func runOpenAIWSExecutionPair(t *testing.T, session, threadA, threadB, kindB string, preempt bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cfg := newOpenAIWSExecutionScopeTestConfig()
-
-	gatedConn := newOpenAIWSGatedConn(`{"type":"response.completed","response":{"id":"resp_thread_a","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
-	fastConn := &openAIWSCaptureConn{
-		events: [][]byte{
-			[]byte(`{"type":"response.completed","response":{"id":"resp_thread_b","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`),
-		},
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	cfg.Gateway.OpenAIWS.IngressModeDefault = OpenAIWSIngressModeCtxPool
+	if preempt {
+		cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	gate := make(chan struct{})
+	type upstreamRequest struct {
+		header  http.Header
+		payload []byte
+	}
+	requests := make(chan upstreamRequest, 6)
+	var connections atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := connections.Add(1)
+		w.Header().Set(openAIWSTurnStateHeader, fmt.Sprintf("state-%d", n))
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		send := func(format string) error {
+			return conn.Write(ctx, coderws.MessageText, []byte(fmt.Sprintf(format, n)))
+		}
+		for turn := 1; turn <= 2; turn++ {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			requests <- upstreamRequest{r.Header.Clone(), data}
+			if turn == 2 {
+				_ = send(`{"type":"response.completed","response":{"id":"resp_tool_%d","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
+				return
+			}
+			if send(`{"type":"response.created","response":{"id":"resp_%d"}}`) != nil {
+				return
+			}
+			if n == 1 {
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if send(`{"type":"response.output_text.delta","delta":"answer-%d"}`) != nil {
+				return
+			}
+			if send(`{"type":"response.completed","response":{"id":"resp_%[1]d","model":"gpt-5.1","output":[{"type":"function_call","name":"lookup","call_id":"call_%[1]d","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":1}}}`) != nil {
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
 	pool := newOpenAIWSConnPool(cfg)
-	pool.setClientDialerForTest(&openAIWSQueueDialer{conns: []openAIWSClientConn{gatedConn, fastConn}})
+	pool.setClientDialerForTest(codexWSRecoveryLocalDialer{url: "ws" + strings.TrimPrefix(upstream.URL, "http")})
 	defer pool.Close()
 
 	svc := &OpenAIGatewayService{
@@ -265,103 +266,132 @@ func runOpenAIWSCodexThreadPair(t *testing.T, threadA, threadB string) (serverEr
 	}
 
 	serverErrCh := make(chan error, 2)
+	settled := make(chan string, 6)
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{CompressionMode: coderws.CompressionContextTakeover})
+		conn, err := coderws.Accept(w, r, nil)
 		if err != nil {
 			serverErrCh <- err
 			return
 		}
-		defer func() { _ = conn.CloseNow() }()
-		rec := httptest.NewRecorder()
-		ginCtx, _ := gin.CreateTestContext(rec)
-		req := r.Clone(r.Context())
-		req.Header = req.Header.Clone()
-		req.Header.Set("User-Agent", "unit-test-agent/1.0")
-		ginCtx.Request = req
-		ginCtx.Set("api_key", &APIKey{ID: 21, GroupID: &groupID})
-		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-		_, firstMessage, readErr := conn.Read(readCtx)
-		cancel()
-		if readErr != nil {
-			serverErrCh <- readErr
+		defer conn.CloseNow()
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = r
+		c.Set("api_key", &APIKey{ID: 21, GroupID: &groupID})
+		_, first, err := conn.Read(ctx)
+		if err != nil {
+			serverErrCh <- err
 			return
 		}
-		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "test-token", firstMessage, nil)
+		attempt, cleanup, _ := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(r.Context(), c, account, first, conn)
+		defer cleanup()
+		hooks := &OpenAIWSIngressHooks{AfterTurn: func(turn int, result *OpenAIForwardResult, err error) {
+			if err != nil || result == nil {
+				settled <- "interrupted"
+				return
+			}
+			settled <- result.RequestID
+		}}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(attempt, c, conn, account, "test-token", first, hooks)
 	}))
 	defer wsServer.Close()
-
-	connA := dialOpenAIWSExecutionScopeClient(t, wsServer.URL, threadA)
-	defer func() { _ = connA.CloseNow() }()
-	writeOpenAIWSExecutionScopeRequest(t, connA, `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"thread a"}]}`)
-	select {
-	case <-gatedConn.sent:
-	case <-time.After(3 * time.Second):
-		t.Fatal("A 的请求应先到达上游")
+	read := func(conn *coderws.Conn, event string) []byte {
+		t.Helper()
+		_, data, err := conn.Read(ctx)
+		require.NoError(t, err)
+		require.Equal(t, event, gjson.GetBytes(data, "type").String())
+		return data
 	}
-
-	connB := dialOpenAIWSExecutionScopeClient(t, wsServer.URL, threadB)
-	defer func() { _ = connB.CloseNow() }()
-	writeOpenAIWSExecutionScopeRequest(t, connB, `{"type":"response.create","model":"gpt-5.1","stream":false,"input":[{"role":"user","content":"thread b"}]}`)
-	readCtxB, cancelB := context.WithTimeout(context.Background(), 3*time.Second)
-	_, completedB, readErrB := connB.Read(readCtxB)
-	cancelB()
-	require.NoError(t, readErrB, "B 必须正常完成")
-	require.Equal(t, "resp_thread_b", gjson.GetBytes(completedB, "response.id").String())
-	close(gatedConn.gate)
-
-	readCtxA, cancelA := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelA()
-	for {
-		var completedA []byte
-		_, completedA, aReadErr = connA.Read(readCtxA)
-		if aReadErr != nil {
-			break
+	nextRequest := func() upstreamRequest {
+		t.Helper()
+		select {
+		case req := <-requests:
+			return req
+		case <-ctx.Done():
+			t.Fatal("missing upstream frame")
+			return upstreamRequest{}
 		}
-		require.Equal(t, "resp_thread_a", gjson.GetBytes(completedA, "response.id").String())
-		if threadA != threadB {
-			break
+	}
+	start := func(n int, thread, kind string) (*coderws.Conn, upstreamRequest) {
+		t.Helper()
+		header := http.Header{}
+		if session != "" {
+			header.Set("session-id", session)
 		}
-		// 抢占关闭帧异步发送，已在飞的响应可能先到达；同线程必须继续读到关闭帧。
+		if thread != "" {
+			header.Set(openAIWSThreadIDHeader, thread)
+		}
+		if kind != "" {
+			header.Set(openAIWSTurnMetadataHeader, `{"request_kind":"`+kind+`"}`)
+		}
+		client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), &coderws.DialOptions{HTTPHeader: header})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = client.CloseNow() })
+		writeOpenAIWSExecutionScopeRequest(t, client, fmt.Sprintf(`{"type":"response.create","model":"gpt-5.1","store":false,"prompt_cache_key":"prefix","input":[{"role":"user","content":"question-%d"}]}`, n))
+		created := read(client, "response.created")
+		require.Equal(t, fmt.Sprintf("resp_%d", n), gjson.GetBytes(created, "response.id").String())
+		req := nextRequest()
+		require.Empty(t, req.header.Get(openAIWSTurnStateHeader), "never inherit another execution's turn state")
+		require.Equal(t, thread, req.header.Get(openAIWSThreadIDHeader))
+		require.Equal(t, header.Get(openAIWSTurnMetadataHeader), req.header.Get(openAIWSTurnMetadataHeader))
+		require.NotEmpty(t, req.header.Get("session_id"))
+		require.False(t, gjson.GetBytes(req.payload, "previous_response_id").Exists())
+		require.Contains(t, string(req.payload), fmt.Sprintf("question-%d", n))
+		return client, req
 	}
-	cancelA()
-	if aReadErr == nil {
-		require.NoError(t, connA.Close(coderws.StatusNormalClosure, "done"))
+	finish := func(client *coderws.Conn, n int) {
+		t.Helper()
+		delta := read(client, "response.output_text.delta")
+		require.Equal(t, fmt.Sprintf("answer-%d", n), gjson.GetBytes(delta, "delta").String())
+		id := fmt.Sprintf("resp_%d", n)
+		require.Equal(t, id, gjson.GetBytes(read(client, "response.completed"), "response.id").String())
+		writeOpenAIWSExecutionScopeRequest(t, client, fmt.Sprintf(`{"type":"response.create","model":"gpt-5.1","store":false,"prompt_cache_key":"prefix","previous_response_id":"resp_%[1]d","input":[{"type":"function_call_output","call_id":"call_%[1]d","output":"result-%[1]d"}]}`, n))
+		require.Equal(t, fmt.Sprintf("resp_tool_%d", n), gjson.GetBytes(read(client, "response.completed"), "response.id").String())
+		payload := nextRequest().payload
+		require.Equal(t, id, gjson.GetBytes(payload, "previous_response_id").String())
+		require.Contains(t, string(payload), fmt.Sprintf("result-%d", n))
+		require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
 	}
-	require.NoError(t, connB.Close(coderws.StatusNormalClosure, "done"))
-
+	a, aReq := start(1, threadA, "")
+	b, bReq := start(2, threadB, kindB)
+	require.Equal(t, aReq.header.Get("session_id"), bReq.header.Get("session_id"))
+	cacheKey := gjson.GetBytes(aReq.payload, "prompt_cache_key").String()
+	require.NotEmpty(t, cacheKey)
+	require.Equal(t, cacheKey, gjson.GetBytes(bReq.payload, "prompt_cache_key").String())
+	finish(b, 2)
+	want := []string{"resp_2", "resp_tool_2"}
+	if preempt {
+		_, _, err := a.Read(ctx)
+		require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err))
+		require.ErrorContains(t, err, openAIWSSessionPreemptedCloseReason)
+		want = append(want, "interrupted")
+	} else {
+		close(gate)
+		finish(a, 1)
+		want = append(want, "resp_1", "resp_tool_1")
+	}
+	lost := 0
 	for i := 0; i < 2; i++ {
 		select {
 		case err := <-serverErrCh:
-			serverErrs = append(serverErrs, err)
-		case <-time.After(5 * time.Second):
-			t.Fatal("等待 ingress websocket 结束超时")
+			if IsOpenAIWSSessionPreemptedError(err) {
+				lost++
+			} else {
+				require.NoError(t, err)
+			}
+		case <-ctx.Done():
+			t.Fatal("ingress did not exit")
 		}
 	}
-	return serverErrs, aReadErr
-}
-
-func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexThreadsDoNotPreemptEachOther(t *testing.T) {
-	serverErrs, aReadErr := runOpenAIWSCodexThreadPair(t, "thread-a", "thread-b")
-	require.NoError(t, aReadErr, "子智能体接入后父线程在飞的请求必须继续完成")
-	for _, err := range serverErrs {
-		require.NoError(t, err)
+	if preempt {
+		require.Equal(t, 1, lost)
+	} else {
+		require.Zero(t, lost)
 	}
-}
-
-func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_SameCodexThreadStillPreempts(t *testing.T) {
-	serverErrs, aReadErr := runOpenAIWSCodexThreadPair(t, "thread-a", "thread-a")
-	require.Error(t, aReadErr, "同线程重连必须取代旧连接")
-	var closeErr coderws.CloseError
-	require.True(t, errors.As(aReadErr, &closeErr), "被取代的连接应收到关闭帧而不是裸断开: %v", aReadErr)
-	require.Equal(t, coderws.StatusTryAgainLater, closeErr.Code)
-	require.Equal(t, openAIWSSessionPreemptedCloseReason, closeErr.Reason)
-	preempted := 0
-	for _, err := range serverErrs {
-		if IsOpenAIWSSessionPreemptedError(err) {
-			preempted++
-		} else {
-			require.NoError(t, err)
-		}
+	close(settled)
+	var got []string
+	for id := range settled {
+		got = append(got, id)
 	}
-	require.Equal(t, 1, preempted, "应恰好有一条会话被抢占")
+	require.ElementsMatch(t, want, got, "settle each completed or interrupted turn exactly once")
+	require.EqualValues(t, 2, connections.Load(), "do not replay a started generation")
 }

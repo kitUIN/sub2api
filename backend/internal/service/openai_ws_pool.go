@@ -77,6 +77,10 @@ type openAIWSAcquireRequest struct {
 	HeadersFactory  func(context.Context, http.Header) (http.Header, error)
 	ProxyURL        string
 	PreferredConnID string
+	// BoundOrFresh allows a known continuation socket or a fresh handshake,
+	// never a different execution's idle socket. Unlike ForceNewConn it waits
+	// for capacity when a preempted lease is still being released.
+	BoundOrFresh bool
 	// ForceNewConn: 强制本次获取新连接（避免复用导致连接内续链状态互相污染）。
 	ForceNewConn bool
 	// ForcePreferredConn: 强制本次只使用 PreferredConnID，禁止漂移到其它连接。
@@ -804,6 +808,7 @@ type openAIWSAccountPool struct {
 	conns         map[string]*openAIWSConn
 	pinnedConns   map[string]int
 	changedCh     chan struct{}
+	dialWaiters   int
 	creating      int
 	generation    uint64
 	lastCleanupAt time.Time
@@ -1171,6 +1176,7 @@ retryAcquire:
 	}
 	pickStartedAt := time.Now()
 	allowReuse := !req.ForceNewConn
+	allowFallback := allowReuse && !req.BoundOrFresh
 	preferredConnID := stringsTrim(req.PreferredConnID)
 	forcePreferredConn := allowReuse && req.ForcePreferredConn
 
@@ -1299,7 +1305,9 @@ retryAcquire:
 				p.dropDeadConnLocked(ap, conn, &evicted)
 			}
 		}
+	}
 
+	if allowFallback {
 		// A routing hint is advisory at WebSocket dial time. Prefer a pooled
 		// connection whose handshake used the same hint, but do not make that
 		// preference a continuation compatibility requirement.
@@ -1358,19 +1366,22 @@ retryAcquire:
 		}
 	}
 
-	if !req.ForceNewConn && len(ap.conns)+ap.creating >= effectiveMaxConns {
-		affine := p.pickLeastBusyConnWithRoutingAffinityLocked(ap, compatibility, routingAffinity)
-		if idle := p.pickOldestIdleConnWithoutHandshakeCompatibilityLocked(ap, compatibility); idle != nil {
+	if len(ap.conns)+ap.creating >= effectiveMaxConns {
+		var idle *openAIWSConn
+		if allowFallback {
+			idle = p.pickOldestIdleConnWithoutHandshakeCompatibilityLocked(ap, compatibility)
+			if idle == nil && p.pickLeastBusyConnLocked(ap, "", compatibility) != nil {
+				// The routing hint is soft. Queue only on a compatible socket.
+				goto acquireAtCapacity
+			}
+		} else {
+			idle = p.pickOldestIdleConnLocked(ap)
+		}
+		if idle != nil {
 			delete(ap.conns, idle.id)
 			evicted = append(evicted, idle)
 			p.metrics.scaleDownTotal.Add(1)
-		} else if affine == nil {
-			compatible := p.pickLeastBusyConnLocked(ap, "", compatibility)
-			if compatible != nil {
-				// Capacity is full and every compatible connection is busy. The
-				// hint remains soft here: queue on a compatible connection below.
-				goto acquireAtCapacity
-			}
+		} else if allowReuse {
 			hasConnection := false
 			for _, conn := range ap.conns {
 				if conn != nil {
@@ -1383,23 +1394,35 @@ retryAcquire:
 				closeOpenAIWSConns(evicted)
 				return nil, errOpenAIWSConnClosed
 			}
+			// No eligible socket: wait for capacity, not a lease on the
+			// unrelated in-flight connection that happens to free up first.
+			if ap.dialWaiters >= effectiveMaxConns*p.queueLimitPerConn() {
+				ap.mu.Unlock()
+				closeOpenAIWSConns(evicted)
+				return nil, errOpenAIWSConnQueueFull
+			}
+			ap.dialWaiters++
 			changedCh := ap.changeChannelLocked()
 			ap.mu.Unlock()
 			closeOpenAIWSConns(evicted)
+			waitStart := time.Now()
+			if !queueWait.queued {
+				queueWait.queued = true
+				p.metrics.acquireQueueWaitTotal.Add(1)
+			}
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
 			case <-changedCh:
-				goto retryAcquire
 			}
-		}
-	}
-
-	if req.ForceNewConn && len(ap.conns)+ap.creating >= effectiveMaxConns {
-		if idle := p.pickOldestIdleConnLocked(ap); idle != nil {
-			delete(ap.conns, idle.id)
-			evicted = append(evicted, idle)
-			p.metrics.scaleDownTotal.Add(1)
+			ap.mu.Lock()
+			ap.dialWaiters--
+			ap.mu.Unlock()
+			queueWait.total += time.Since(waitStart)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			queueWait.rewoken = true
+			goto retryAcquire
 		}
 	}
 
@@ -1457,7 +1480,7 @@ retryAcquire:
 		return lease, nil
 	}
 
-	if req.ForceNewConn {
+	if !allowFallback {
 		p.recordConnPickDuration(time.Since(pickStartedAt))
 		ap.mu.Unlock()
 		closeOpenAIWSConns(evicted)
@@ -1853,7 +1876,7 @@ func (p *openAIWSConnPool) ensureTargetIdleAsync(accountID int64) {
 	}
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
-	if ap.lastAcquire == nil {
+	if ap.lastAcquire == nil || ap.lastAcquire.BoundOrFresh {
 		return
 	}
 	if ap.prewarmActive {

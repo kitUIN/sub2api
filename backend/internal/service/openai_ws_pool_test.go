@@ -709,6 +709,38 @@ func TestOpenAIWSConnPool_ClearAccountDoesNotReviveInFlightDialGeneration(t *tes
 	got.lease.Release()
 }
 
+func TestOpenAIWSConnPool_BoundOrFreshNeverFallsBackToUnrelatedSocket(t *testing.T) {
+	cfg := newOpenAIWSExecutionScopeTestConfig()
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	pool := newOpenAIWSConnPool(cfg)
+	defer pool.Close()
+	dialer := &openAIWSCountingDialer{}
+	pool.setClientDialerForTest(dialer)
+	req := openAIWSAcquireRequest{
+		Account: &Account{ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		WSURL:   "wss://example.com/v1/responses", BoundOrFresh: true,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	first, err := pool.Acquire(ctx, req)
+	require.NoError(t, err)
+	id := first.ConnID()
+	first.Release()
+	req.PreferredConnID = id
+	same, err := pool.Acquire(ctx, req)
+	require.NoError(t, err)
+	require.True(t, same.Reused())
+	same.Release()
+	for _, preferred := range []string{"missing", ""} {
+		req.PreferredConnID = preferred
+		other, err := pool.Acquire(ctx, req)
+		require.NoError(t, err)
+		require.False(t, other.Reused())
+		other.Release()
+	}
+	require.Equal(t, 3, dialer.DialCount())
+}
+
 func TestOpenAIWSConnPool_ForceNewConnSkipsReuse(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 2

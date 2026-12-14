@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cespare/xxhash/v2"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -34,7 +35,29 @@ type openAIWSPreemptClientCloser interface {
 // openAIWSSessionPreemptState 随抢占上下文传递：preempted 在关闭帧发出前就置位，
 // 让旧连接在被取消之前遇到的读写错误也能归类为“被抢占”。
 type openAIWSSessionPreemptState struct {
+	scope     string
 	preempted atomic.Bool
+	mu        sync.Mutex
+	retired   bool
+}
+
+// Serialize local bindings with retirement. A late handshake/completion or a
+// Redis watch that was already in flight must not touch the successor's state.
+func (state *openAIWSSessionPreemptState) whileActive(update func()) {
+	if state == nil {
+		update()
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if !state.retired {
+		update()
+	}
+}
+
+func openAIWSIngressOwner(ctx context.Context) *openAIWSSessionPreemptState {
+	state, _ := ctx.Value(openAIWSSessionPreemptContextKey{}).(*openAIWSSessionPreemptState)
+	return state
 }
 
 // OpenAIWSSessionPreemptionCache is an optional GatewayCache capability. The
@@ -83,7 +106,7 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if state, _ := ctx.Value(openAIWSSessionPreemptContextKey{}).(*openAIWSSessionPreemptState); state != nil {
+	if state := openAIWSIngressOwner(ctx); state != nil {
 		return ctx, func() {}, true
 	}
 	var notifyPreempted func()
@@ -103,16 +126,10 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	}
 
 	preemptScope := ""
-	preemptThreadID := ""
 	preemptGroupID := getOpenAIGroupIDFromContext(c)
 	preemptAPIKeyID := getAPIKeyIDFromContext(c)
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
-		// Codex multi-agent sessions share one session-id across the parent thread
-		// and every sub-agent. Key preemption by the declared execution identity
-		// (thread first, explicit session otherwise) so siblings never cancel each
-		// other while a reconnect of the same thread still replaces it. Requests
-		// without any declared identity are not registered at all.
-		preemptScope, preemptThreadID = resolveOpenAIWSExecutionScope(c, firstClientMessage, preemptAPIKeyID)
+		preemptScope, _ = resolveOpenAIWSExecutionScope(c, firstClientMessage, preemptAPIKeyID)
 	}
 	preemptCtx, cleanup, armed, preemptedPrevious := s.beginOpenAIWSSessionPreemptContext(
 		ctx,
@@ -127,21 +144,16 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 		return ctx, func() {}, false
 	}
 	if preemptedPrevious {
-		if stateStore := s.getOpenAIWSStateStore(); stateStore != nil {
-			stateStore.DeleteSessionTurnState(preemptGroupID, preemptScope)
-			stateStore.DeleteSessionConn(preemptGroupID, preemptScope)
-		}
 		lane := resolveOpenAIWSExecutionLane(c, firstClientMessage)
 		if lane == "" {
 			lane = "main"
 		}
 		logOpenAIWSModeInfo(
-			"ingress_ws_session_preempted account_id=%d group_id=%d api_key_id=%d scope=%s thread_id=%s lane=%s",
+			"ingress_ws_session_preempted account_id=%d group_id=%d api_key_id=%d identity=thread scope=%s lane=%s close_code=1013",
 			account.ID,
 			preemptGroupID,
 			preemptAPIKeyID,
 			truncateOpenAIWSLogValue(preemptScope, 12),
-			truncateOpenAIWSLogValue(preemptThreadID, openAIWSIDValueMaxLen),
 			truncateOpenAIWSLogValue(lane, openAIWSIDValueMaxLen),
 		)
 	}
@@ -166,6 +178,9 @@ type openAIWSSessionPreemptEntry struct {
 }
 
 type openAIWSSessionPreemptRegistry struct {
+	// Keep Redis claims and local replacements in the same order for a key
+	// without holding the registry mutex across network I/O.
+	claims [256]sync.Mutex
 	mu     sync.Mutex
 	next   uint64
 	active map[openAIWSSessionPreemptKey]openAIWSSessionPreemptEntry
@@ -216,16 +231,20 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 		return ctx, func() {}, false, false
 	}
 
-	state := &openAIWSSessionPreemptState{}
+	state := &openAIWSSessionPreemptState{scope: key.sessionHash}
 	preemptCtx, cancel := context.WithCancelCause(context.WithValue(ctx, openAIWSSessionPreemptContextKey{}, state))
 	ownerToken := uuid.NewString()
-	var preemptOnce sync.Once
-	preempt := func() {
-		preemptOnce.Do(func() {
+	clearBindings := func() {
+		store := s.getOpenAIWSStateStore()
+		store.DeleteSessionTurnState(key.groupID, key.sessionHash)
+		store.DeleteSessionConn(key.groupID, key.sessionHash)
+	}
+	preempt := func(lostRemoteOwner bool) {
+		state.whileActive(func() {
+			state.retired = true
 			state.preempted.Store(true)
-			if stateStore := s.getOpenAIWSStateStore(); stateStore != nil {
-				stateStore.DeleteSessionTurnState(key.groupID, key.sessionHash)
-				stateStore.DeleteSessionConn(key.groupID, key.sessionHash)
+			if lostRemoteOwner {
+				clearBindings()
 			}
 			if notifyPreempted == nil {
 				cancel(errOpenAIWSSessionPreempted)
@@ -247,17 +266,27 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 			}()
 		})
 	}
+	claims := &s.openaiWSSessionPreemptions.claims
+	claimLock := &claims[xxhash.Sum64String(key.sessionHash)%uint64(len(claims))]
+	claimLock.Lock()
+	defer claimLock.Unlock()
 	previousRemoteOwner, remoteClaimed := s.claimOpenAIWSSessionPreemptOwner(ctx, key, ownerToken)
 	preemptedPrevious := remoteClaimed && previousRemoteOwner != "" && previousRemoteOwner != ownerToken
-	cleanupLocal, hadLocalPrevious := s.openaiWSSessionPreemptions.Begin(key, preempt)
+	cleanupLocal, hadLocalPrevious := s.openaiWSSessionPreemptions.Begin(key, func() { preempt(false) })
 	preemptedPrevious = preemptedPrevious || hadLocalPrevious
+	if preemptedPrevious {
+		// The local predecessor can no longer write, and this process's
+		// next registration cannot run until we finish clearing the old state.
+		clearBindings()
+	}
 	stopWatch := func() {}
 	if remoteClaimed {
-		stopWatch = s.watchOpenAIWSSessionPreemptOwner(preemptCtx, key, ownerToken, preempt)
+		stopWatch = s.watchOpenAIWSSessionPreemptOwner(preemptCtx, key, ownerToken, func() { preempt(true) })
 	}
 
 	return preemptCtx, func() {
 		stopWatch()
+		state.whileActive(func() { state.retired = true })
 		cleanupLocal()
 		if remoteClaimed {
 			s.releaseOpenAIWSSessionPreemptOwner(context.Background(), key, ownerToken)
@@ -349,7 +378,7 @@ func isOpenAIWSSessionPreempted(ctx context.Context) bool {
 	if ctx == nil {
 		return false
 	}
-	if state, _ := ctx.Value(openAIWSSessionPreemptContextKey{}).(*openAIWSSessionPreemptState); state != nil && state.preempted.Load() {
+	if state := openAIWSIngressOwner(ctx); state != nil && state.preempted.Load() {
 		return true
 	}
 	return errors.Is(context.Cause(ctx), errOpenAIWSSessionPreempted)

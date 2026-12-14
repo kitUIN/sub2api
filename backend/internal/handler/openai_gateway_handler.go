@@ -3336,6 +3336,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
 	wsSelectionCtx := ctx
+	// Execution ownership belongs to the inbound connection, not an account
+	// attempt. Keep composite-platform policy scoped to the current attempt.
+	wsOwnerArmed := false
 
 	for {
 		if ctx.Err() != nil {
@@ -3797,9 +3800,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
 		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
-		if preemptCtx, cleanupPreempt, armed := h.gatewayService.BeginOpenAIWSIngressSessionPreemptionWithClient(wsAttemptCtx, c, account, wsFirstMessage, wsConn); armed {
-			wsAttemptCtx = preemptCtx
-			defer cleanupPreempt()
+		if !wsOwnerArmed {
+			if preemptCtx, cleanupPreempt, armed := h.gatewayService.BeginOpenAIWSIngressSessionPreemptionWithClient(ctx, c, account, firstMessage, wsConn); armed {
+				defer cleanupPreempt()
+				wsOwnerArmed = true
+				ctx = preemptCtx
+				wsAttemptCtx = ctx
+				if compositePoolAttemptPolicyApplies(c, apiKey) {
+					wsAttemptCtx = compositePoolAttemptContext(ctx, account)
+				}
+			}
 		}
 
 		for {

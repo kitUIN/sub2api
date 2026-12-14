@@ -243,6 +243,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_TurnRetryForcesF
 		req := r.Clone(r.Context())
 		req.Header = req.Header.Clone()
 		req.Header.Set("User-Agent", "unit-test-agent/1.0")
+		req.Header.Set(openAIWSThreadIDHeader, "retry-thread")
 		ginCtx.Request = req
 
 		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -271,7 +272,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_TurnRetryForcesF
 		}()
 
 		writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
-		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","stream":false}`))
+		err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","stream":false,"store":false}`))
 		cancelWrite()
 		require.NoError(t, err)
 
@@ -313,6 +314,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_TurnRetryForcesF
 	runSingleTurnSession("resp_retry_fresh")
 
 	require.Equal(t, 2, dialer.DialCount(), "首读失败后的重试应新建连接")
+	require.Len(t, staleA.writes, 2, "先复用同一线程绑定的连接，首读失败后再重试")
 	fresh.mu.Lock()
 	freshWrites := len(fresh.writes)
 	fresh.mu.Unlock()

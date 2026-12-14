@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -108,6 +109,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if preemptCtx, cleanupPreempt, armed := s.BeginOpenAIWSIngressSessionPreemptionWithClient(ctx, c, account, firstClientMessage, clientConn); armed {
 		ctx = preemptCtx
 		defer cleanupPreempt()
+		if isOpenAIWSSessionPreempted(ctx) {
+			return errOpenAIWSSessionPreempted
+		}
 		defer func() {
 			if isOpenAIWSSessionPreempted(ctx) {
 				returnErr = errOpenAIWSSessionPreempted
@@ -596,42 +600,33 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	groupID := getOpenAIGroupIDFromContext(c)
 	apiKeyID := getAPIKeyIDFromContext(c)
 	storeDisabledConnMode := s.openAIWSStoreDisabledConnMode()
+	// Account affinity is handled by the scheduler. Never look up native turn
+	// state or sockets by a shared session/cache key. On failover keep the
+	// owner's original thread/lane, not metadata from the retry payload.
+	owner := openAIWSIngressOwner(ctx)
 	sessionHash := ""
+	if owner != nil {
+		sessionHash = owner.scope
+	} else {
+		sessionHash, _ = resolveOpenAIWSExecutionScope(c, firstPayload.rawForHash, apiKeyID)
+	}
+	lineageHash := sessionHash
+	if lineageHash == "" {
+		// Local invalid-ciphertext history only; never sent to the scheduler or upstream.
+		lineageHash = "ws-connection:" + uuid.NewString()
+	}
 	preferredConnID := ""
-	storeDisabled := false
-	refreshIngressRouteState := func(payload openAIWSClientPayload) {
-		// 会话级状态按执行作用域隔离：codex 多智能体共用 session-id，只有线程标识能把
-		// 父线程与子智能体区分开；没有声明身份时沿用原会话哈希。账号粘性仍由 handler 决定。
-		sessionHash = s.GenerateSessionHash(c, payload.rawForHash)
-		if scope, _ := resolveOpenAIWSExecutionScope(c, payload.rawForHash, apiKeyID); scope != "" {
-			sessionHash = scope
+	storeDisabled := s.isOpenAIWSStoreDisabledInRequestRaw(firstPayload.payloadRaw, account)
+	if !useHTTPBridge && stateStore != nil {
+		if turnState == "" && sessionHash != "" {
+			turnState, _ = stateStore.GetSessionTurnState(groupID, sessionHash)
 		}
-		preferredConnID = ""
-		storeDisabled = s.isOpenAIWSStoreDisabledInRequestRaw(payload.payloadRaw, account)
-		if useHTTPBridge {
-			// Sticky account affinity may be shared, but an HTTP bridge must not
-			// inherit another connection's native WS turn state or socket binding.
-			return
-		}
-		if turnState == "" && stateStore != nil && sessionHash != "" {
-			if savedTurnState, ok := stateStore.GetSessionTurnState(groupID, sessionHash); ok {
-				turnState = savedTurnState
-			}
-		}
-
-		if stateStore != nil && payload.previousResponseID != "" {
-			if connID, ok := stateStore.GetResponseConn(payload.previousResponseID); ok {
-				preferredConnID = connID
-			}
-		}
-
-		if stateStore != nil && storeDisabled && payload.previousResponseID == "" && sessionHash != "" {
-			if connID, ok := stateStore.GetSessionConn(groupID, sessionHash); ok {
-				preferredConnID = connID
-			}
+		if firstPayload.previousResponseID != "" {
+			preferredConnID, _ = stateStore.GetResponseConn(firstPayload.previousResponseID)
+		} else if storeDisabled && sessionHash != "" {
+			preferredConnID, _ = stateStore.GetSessionConn(groupID, sessionHash)
 		}
 	}
-	refreshIngressRouteState(firstPayload)
 
 	if useHTTPBridge {
 		bridgeThreshold, bridgeThresholdSource := s.openAIWSHTTPBridgeThreshold(account)
@@ -676,8 +671,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if turnState != "" && c != nil && c.Request != nil {
 				c.Request.Header.Set(openAIWSTurnStateHeader, turnState)
 			}
-			if c != nil && sessionHash != "" {
-				c.Set(openAIWSIngressSessionHashContextKey, sessionHash)
+			if c != nil {
+				c.Set(openAIWSIngressSessionHashContextKey, lineageHash)
 			}
 			boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
 				currentBridgePayload.payloadRaw,
@@ -707,14 +702,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					"ingress_ws_http_bridge_context_window_changed account_id=%d turn=%d action=reset_bridge_replay_state previous_window_id=%s current_window_id=%s previous_response_id_removed=%v",
 					account.ID,
 					turn,
-					truncateOpenAIWSLogValue(lastBridgeWindowID, openAIWSIDValueMaxLen),
-					truncateOpenAIWSLogValue(contextWindowBoundary.WindowID, openAIWSIDValueMaxLen),
+					openAIWSIdentityForLog(lastBridgeWindowID),
+					openAIWSIdentityForLog(contextWindowBoundary.WindowID),
 					contextWindowBoundary.PreviousResponseIDRemoved,
 				)
 			}
 			// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 			// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-			if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
+			if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, lineageHash); len(invalidDigests) > 0 {
 				strippedPayload, strippedCount := s.stripSessionInvalidEncryptedContentLogged(
 					currentBridgePayload.payloadRaw, invalidDigests, "ingress_ws_http_bridge_invalid_encrypted_lineage_strip", account.ID, turn,
 				)
@@ -1007,7 +1002,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			return ""
 		}(),
-		ForceNewConn: false,
+		// Without a binding the handshake (including turn state) must be new.
+		BoundOrFresh: true,
 	}
 	pool := s.getOpenAIWSConnPool()
 	if pool == nil {
@@ -1136,7 +1132,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if handshakeTurnState := strings.TrimSpace(lease.HandshakeHeader(openAIWSTurnStateHeader)); handshakeTurnState != "" {
 			turnState = handshakeTurnState
 			if stateStore != nil && sessionHash != "" {
-				stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
+				owner.whileActive(func() {
+					stateStore.BindSessionTurnState(groupID, sessionHash, handshakeTurnState, s.openAIWSSessionStickyTTL())
+				})
 			}
 			updatedHeaders := cloneHeader(baseAcquireReq.Headers)
 			if updatedHeaders == nil {
@@ -1226,9 +1224,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
 			if readErr != nil {
 				lease.MarkBroken()
+				cause := fmt.Errorf("read upstream websocket event: %w", readErr)
+				if coderws.CloseStatus(readErr) == coderws.StatusServiceRestart {
+					cause = NewOpenAIWSClientCloseError(coderws.StatusServiceRestart, openAIWSRestartReason, readErr)
+				}
 				return nil, wrapOpenAIWSIngressTurnError(
 					"read_upstream",
-					fmt.Errorf("read upstream websocket event: %w", readErr),
+					cause,
 					wroteDownstream,
 				)
 			}
@@ -1291,7 +1293,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if fallbackReason == openAIWSFallbackReasonInvalidEncryptedContent {
 					// 记录被上游拒绝的密文摘要；错误照旧透传，下一轮进场时按摘要预剥离。
 					if digests := collectOpenAIEncryptedContentDigestsRaw(payload); len(digests) > 0 {
-						s.markOpenAIWSInvalidEncryptedContentLineage(groupID, sessionHash, digests)
+						s.markOpenAIWSInvalidEncryptedContentLineage(groupID, lineageHash, digests)
 						logOpenAIWSModeInfo(
 							"ingress_ws_invalid_encrypted_lineage_mark account_id=%d turn=%d digests=%d",
 							account.ID,
@@ -1754,14 +1756,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				account.ID,
 				turn,
 				truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
-				truncateOpenAIWSLogValue(lastTurnWindowID, openAIWSIDValueMaxLen),
-				truncateOpenAIWSLogValue(contextWindowBoundary.WindowID, openAIWSIDValueMaxLen),
+				openAIWSIdentityForLog(lastTurnWindowID),
+				openAIWSIdentityForLog(contextWindowBoundary.WindowID),
 				contextWindowBoundary.PreviousResponseIDRemoved,
 			)
 		}
 		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
 		// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, sessionHash); len(invalidDigests) > 0 {
+		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, lineageHash); len(invalidDigests) > 0 {
 			strippedPayload, strippedCount := s.stripSessionInvalidEncryptedContentLogged(
 				currentPayload, invalidDigests, "ingress_ws_invalid_encrypted_lineage_strip", account.ID, turn,
 			)
@@ -2148,6 +2150,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			lastTurnClean = false
 			if isOpenAIWSSessionPreempted(ctx) {
 				sessionLease.MarkBroken()
+				if hooks != nil && hooks.AfterTurn != nil {
+					hooks.AfterTurn(turn, nil, errOpenAIWSSessionPreempted)
+				}
 				return errOpenAIWSSessionPreempted
 			}
 			if recoverIngressPrevResponseNotFound(relayErr, turn, connID, currentTurnReplayInputComplete) {
@@ -2223,7 +2228,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			stateStore.BindResponseConn(responseID, connID, ttl)
 		}
 		if stateStore != nil && storeDisabled && sessionHash != "" {
-			stateStore.BindSessionConn(groupID, sessionHash, connID, s.openAIWSSessionStickyTTL())
+			owner.whileActive(func() {
+				stateStore.BindSessionConn(groupID, sessionHash, connID, s.openAIWSSessionStickyTTL())
+			})
 		}
 		if connID != "" {
 			preferredConnID = connID
