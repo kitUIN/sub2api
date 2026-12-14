@@ -21,6 +21,7 @@ const {
   updatePanelRateLimitSettings,
   getStreamTimeoutSettings,
   getRectifierSettings,
+  updateRectifierSettings,
   getBetaPolicySettings,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
@@ -55,6 +56,7 @@ const {
   updatePanelRateLimitSettings: vi.fn().mockImplementation(async (payload) => payload),
   getStreamTimeoutSettings: vi.fn(),
   getRectifierSettings: vi.fn(),
+  updateRectifierSettings: vi.fn(),
   getBetaPolicySettings: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn().mockResolvedValue({
     enabled: true,
@@ -96,6 +98,7 @@ vi.mock("@/api", () => ({
       updatePanelRateLimitSettings,
       getStreamTimeoutSettings,
       getRectifierSettings,
+      updateRectifierSettings,
       getBetaPolicySettings,
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
     },
@@ -643,6 +646,7 @@ describe("admin SettingsView payment visible method controls", () => {
     updateRateLimit429CooldownSettings.mockReset();
     getStreamTimeoutSettings.mockReset();
     getRectifierSettings.mockReset();
+    updateRectifierSettings.mockReset().mockImplementation(async (payload) => payload);
     getBetaPolicySettings.mockReset();
     getUpstreamBillingProbeSettings.mockReset();
     updateUpstreamBillingProbeSettings.mockReset();
@@ -1426,6 +1430,30 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(summary.text()).toContain("过滤");
     expect(summary.text()).not.toContain("其他模型");
     expect(summary.text()).not.toContain("透传");
+  });
+
+  it("defaults the HTTP/2 rectifier on for legacy settings and preserves it under the master switch", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    const toggle = '[data-testid="rectifier-http2-stream-error"]';
+    const master = wrapper.get('[data-testid="rectifier-enabled"]');
+    const save = wrapper.get('[data-testid="rectifier-save"]');
+    expect((wrapper.get(toggle).element as HTMLInputElement).checked).toBe(true);
+    await wrapper.get(toggle).setValue(false);
+    await save.trigger("click");
+    await flushPromises();
+    expect(updateRectifierSettings).toHaveBeenCalledWith(expect.objectContaining({
+      enabled: true,
+      http2_stream_error_enabled: false,
+      thinking_budget_enabled: true,
+    }));
+
+    await master.setValue(false);
+    expect(wrapper.find(toggle).exists()).toBe(false);
+    await master.setValue(true);
+    expect((wrapper.get(toggle).element as HTMLInputElement).checked).toBe(false);
   });
 
   it("loads and saves upstream billing probe settings from the gateway tab", async () => {

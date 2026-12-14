@@ -613,7 +613,7 @@ const (
 	// Request Rectifier (请求整流器)
 	// =========================
 
-	// SettingKeyRectifierSettings stores JSON config for rectifier settings (thinking signature + budget).
+	// SettingKeyRectifierSettings stores the request rectifier switches and signature patterns.
 	SettingKeyRectifierSettings = "rectifier_settings"
 
 	// =========================

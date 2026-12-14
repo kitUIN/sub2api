@@ -1734,6 +1734,10 @@ func TestOpenAIStreamingReadErrorAfterOutputUsesResponsesErrorSchema(t *testing.
 			require.NotContains(t, body, "[DONE]")
 			require.Equal(t, 1, strings.Count(body, "event: error\n"))
 			require.True(t, IsResponseCommitted(c), "the handler must not append another failure")
+			streamErr, ok := GetOpsStreamError(c)
+			require.True(t, ok)
+			require.Equal(t, http.StatusBadGateway, streamErr.IntendedStatus)
+			require.Equal(t, tc.code, streamErr.Code)
 			var events []gjson.Result
 			for _, line := range strings.Split(body, "\n") {
 				if strings.HasPrefix(line, "data: ") {

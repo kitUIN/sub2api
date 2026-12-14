@@ -1235,7 +1235,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
 			if !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
-				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
+				c, upstreamReq, ctx, attemptOutputSizeBefore, s.retryableOpenAIConnectionReset(c, err),
 			) {
 				connectionResetRetryUsed = true
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream connection reset before any client output (account: %s): %v", account.Name, err)

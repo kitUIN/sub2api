@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -22,6 +25,32 @@ const (
 // ErrOpenAIUpstreamStreamTruncated marks an upstream SSE stream that ended at
 // EOF — without a read error — before any terminal signal arrived.
 var ErrOpenAIUpstreamStreamTruncated = errors.New("upstream stream ended before any terminal chunk")
+
+func isOpenAIHTTP2StreamFailure(status int, payload []byte) bool {
+	return status == http.StatusBadGateway && openAIStreamFailedEventErrorCode(payload) == OpenAIUpstreamHTTP2StreamErrorCode
+}
+
+// 同一次请求的流事件判定和重试预算应使用同一份配置。只有遇到 HTTP/2 断流才读取。
+func (s *OpenAIGatewayService) http2StreamRectifierEnabled(c *gin.Context) bool {
+	if s == nil || s.settingService == nil {
+		return true
+	}
+	const key = "openai_http2_stream_rectifier_enabled"
+	ctx := context.Background()
+	if c != nil {
+		if value, ok := c.Get(key); ok {
+			return value == true
+		}
+		if c.Request != nil {
+			ctx = c.Request.Context()
+		}
+	}
+	enabled := s.settingService.IsHTTP2StreamErrorRectifierEnabled(ctx)
+	if c != nil {
+		c.Set(key, enabled)
+	}
+	return enabled
+}
 
 type openAIUpstreamStreamReadError struct {
 	cause         error

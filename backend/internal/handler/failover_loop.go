@@ -83,14 +83,16 @@ func sameAccountRetryDelayFor(failoverErr *service.UpstreamFailoverError, retryC
 	return delay
 }
 
-// wsSameAccountRetryAllowed preserves the WebSocket retry contract: an OAuth
-// 429 deadline or a request-scoped transient failure may use the existing
-// retry budget. The caller checks that the current turn can be replayed.
+// wsSameAccountRetryAllowed applies the existing retry budget to OAuth 429s,
+// retryable pool 502s and request-scoped transient failures. The caller checks
+// that the current turn can be replayed.
 func wsSameAccountRetryAllowed(account *service.Account, failoverErr *service.UpstreamFailoverError, retryCount int) bool {
 	if account == nil || failoverErr == nil {
 		return false
 	}
-	if (failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero()) && !failoverErr.RequestScopedTransient {
+	oauth429 := failoverErr.StatusCode == http.StatusTooManyRequests && !failoverErr.SameAccountRetryDeadline.IsZero()
+	pool502 := failoverErr.StatusCode == http.StatusBadGateway && account.IsPoolMode()
+	if !oauth429 && !pool502 && !failoverErr.RequestScopedTransient {
 		return false
 	}
 	return sameAccountRetryAllowed(failoverErr, retryCount, effectiveSameAccountRetryLimit(failoverErr, account))

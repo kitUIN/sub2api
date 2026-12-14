@@ -1153,6 +1153,13 @@ func TestWSSameAccountRetryRetainsBoundedRequestScopedCapacityRetry(t *testing.T
 		other.RequestScopedTransient = false
 		require.False(t, wsSameAccountRetryAllowed(account, &other, 0))
 	})
+	t.Run("pool 502 follows the upstream decision and retry budget", func(t *testing.T) {
+		badGateway := &service.UpstreamFailoverError{StatusCode: http.StatusBadGateway, RetryableOnSameAccount: true}
+		require.True(t, wsSameAccountRetryAllowed(account, badGateway, 0))
+		require.False(t, wsSameAccountRetryAllowed(account, badGateway, 1))
+		badGateway.RetryableOnSameAccount = false
+		require.False(t, wsSameAccountRetryAllowed(account, badGateway, 0))
+	})
 	t.Run("explicit zero disables capacity retry", func(t *testing.T) {
 		disabled := &service.Account{Type: service.AccountTypeAPIKey, Credentials: map[string]any{"pool_mode": true, "pool_mode_retry_count": float64(0)}}
 		require.False(t, wsSameAccountRetryAllowed(disabled, failure, 0))

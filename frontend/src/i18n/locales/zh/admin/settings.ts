@@ -1132,13 +1132,15 @@ export default {
       },
       rectifier: {
         title: '请求整流器',
-        description: '当上游返回特定错误时，自动修正请求参数并重试，提高请求成功率',
+        description: '遇到特定上游错误时，自动修正请求参数或按错误类型重试',
         enabled: '启用请求整流器',
         enabledHint: '总开关，关闭后所有整流功能均不生效',
         thinkingSignature: 'Thinking 签名整流',
         thinkingSignatureHint: '当上游返回 thinking block 签名校验错误时，自动去除签名并重试',
         thinkingBudget: 'Thinking Budget 整流',
         thinkingBudgetHint: '当上游返回 budget_tokens 约束错误（≥1024）时，自动将 budget 设为 32000 并重试',
+        http2StreamError: 'HTTP/2 断流整流',
+        http2StreamErrorHint: '在向客户端输出内容前，将 OpenAI 上游的 upstream_http2_stream_error 视为可重试的 502。关闭后不影响普通 HTTP 502 的重试策略。',
         apikeySignature: 'API Key 签名整流',
         apikeySignatureHint:
           '当 API Key 账号的上游返回签名相关错误时，自动去除签名并重试（内置规则始终生效）',

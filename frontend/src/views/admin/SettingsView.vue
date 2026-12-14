@@ -586,7 +586,10 @@
                       {{ t("admin.settings.rectifier.enabledHint") }}
                     </p>
                   </div>
-                  <Toggle v-model="rectifierForm.enabled" />
+                  <Toggle
+                    v-model="rectifierForm.enabled"
+                    data-testid="rectifier-enabled"
+                  />
                 </div>
 
                 <!-- Sub-toggles (only show when master is enabled) -->
@@ -710,6 +713,23 @@
                       + {{ t("admin.settings.rectifier.addPattern") }}
                     </button>
                   </div>
+
+                  <div class="flex items-center justify-between gap-4">
+                    <div>
+                      <label
+                        class="text-sm font-medium text-gray-700 dark:text-gray-300"
+                        >{{ t("admin.settings.rectifier.http2StreamError") }}</label
+                      >
+                      <p class="break-words text-xs text-gray-500 dark:text-gray-400">
+                        {{ t("admin.settings.rectifier.http2StreamErrorHint") }}
+                      </p>
+                    </div>
+                    <Toggle
+                      v-model="rectifierForm.http2_stream_error_enabled"
+                      data-testid="rectifier-http2-stream-error"
+                      :aria-label="t('admin.settings.rectifier.http2StreamError')"
+                    />
+                  </div>
                 </div>
 
                 <!-- Save Button -->
@@ -719,6 +739,7 @@
                   <button
                     type="button"
                     @click="saveRectifierSettings"
+                    data-testid="rectifier-save"
                     :disabled="rectifierSaving"
                     class="btn btn-primary btn-sm"
                   >
@@ -9221,6 +9242,7 @@ const rectifierForm = reactive({
   enabled: true,
   thinking_signature_enabled: true,
   thinking_budget_enabled: true,
+  http2_stream_error_enabled: true,
   apikey_signature_enabled: false,
   apikey_signature_patterns: [] as string[],
 });
@@ -12308,6 +12330,7 @@ async function saveRectifierSettings() {
       enabled: rectifierForm.enabled,
       thinking_signature_enabled: rectifierForm.thinking_signature_enabled,
       thinking_budget_enabled: rectifierForm.thinking_budget_enabled,
+      http2_stream_error_enabled: rectifierForm.http2_stream_error_enabled,
       apikey_signature_enabled: rectifierForm.apikey_signature_enabled,
       apikey_signature_patterns: rectifierForm.apikey_signature_patterns.filter(
         (p) => p.trim() !== "",

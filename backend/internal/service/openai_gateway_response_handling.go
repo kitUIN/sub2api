@@ -495,7 +495,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// A reset/EOF before the first client byte is the shared-connection
 			// incident from #8933, not an account failure: Forward replays it once
 			// on the same account instead of switching accounts.
-			failoverErr.ConnectionResetBeforeOutput = isOpenAIUpstreamConnectionResetError(scanErr)
+			failoverErr.ConnectionResetBeforeOutput = s.retryableOpenAIConnectionReset(c, scanErr)
 			return resultWithUsage(), failoverErr, true
 		}
 		// 客户端已断开时，上游出错仅影响体验，不影响计费；返回已收集 usage
@@ -504,6 +504,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		s.recordOpenAIProxyStreamDisconnect(account, scanErr, upstreamRequestID)
 		code, message := classifyOpenAIUpstreamStreamReadError(scanErr)
+		MarkOpsStreamFailure(c, "upstream_error", code, message, http.StatusBadGateway)
 		sendErrorEvent(code, message)
 		return resultWithUsage(), fmt.Errorf("stream read error: %w", scanErr), true
 	}
@@ -640,15 +641,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					}
 				}
 				if !outputStarted {
-					shouldFailover := false
-					if !cyberHit {
-						if eventType == "error" {
-							shouldFailover = openAIStreamErrorEventShouldFailover(dataBytes, failedMessage)
-						} else {
-							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
-						}
-					}
-					if shouldFailover {
+					if !cyberHit && s.shouldFailoverOpenAIStreamEvent(c, eventType, dataBytes, failedMessage) {
 						sawFailedEvent = true
 						streamEarlyErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header)
 						return
@@ -1866,7 +1859,11 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	if bodyHasSSEFraming(body) {
 		observeOpenAISSEBody(observer, string(body))
 	} else {
-		observer.ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
+		eventType := strings.TrimSpace(gjson.GetBytes(body, "type").String())
+		observer.ObserveOpenAI(body, eventType)
+		if failure := s.nonStreamingJSONBadGateway(c, resp, account, false, eventType, body, mappedModel); failure != nil {
+			return nil, failure
+		}
 	}
 
 	// bodyLooksLikeSSE is a line-level heuristic: real SSE framing requires
@@ -2129,6 +2126,9 @@ func buildOpenAIResponseFailedSSE(responseID, model string, createdAt int64, sou
 	code := strings.TrimSpace(gjson.GetBytes(source, "error.code").String())
 	if code == "" {
 		code = strings.TrimSpace(gjson.GetBytes(source, "response.error.code").String())
+	}
+	if code == "" {
+		code = strings.TrimSpace(gjson.GetBytes(source, "code").String())
 	}
 	if code == "" {
 		code = "upstream_error"

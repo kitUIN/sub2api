@@ -163,3 +163,41 @@ func TestOpenAIGatewayHandlerResponsesPassthroughKeepaliveFailoverAcrossAttempts
 	require.NotContains(t, body, "response.failed", "可换号的首输出前错误不得写给客户端")
 	require.NotContains(t, body, "Overloaded", "可换号的首输出前错误不得写给客户端")
 }
+
+func TestOpenAIResponsesPassthroughHTTP2Retry(t *testing.T) {
+	const reset = "event: error\ndata: " + `{"code":"upstream_http2_stream_error","message":"Upstream HTTP/2 stream failed","param":null,"sequence_number":0,"type":"error"}` + "\n\n"
+	const partial = `data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\n"
+	sse := func(body string) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+	}
+	t.Run("retry_once_then_switch", func(t *testing.T) {
+		upstream := &openAIPassthroughKeepaliveUpstream{responses: []*http.Response{
+			sse(reset), sse(reset), sse(openAIPassthroughKeepaliveSuccessSSE),
+		}}
+		h := newOpenAIPassthroughKeepaliveHandler(t, upstream)
+		c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+		h.Responses(c)
+		require.Equal(t, []int64{1, 1, 2}, upstream.callIDs())
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.completed"))
+		require.NotContains(t, rec.Body.String(), "response.failed")
+		require.NotContains(t, rec.Body.String(), "Upstream HTTP/2 stream failed")
+	})
+	t.Run("no_replay_after_output", func(t *testing.T) {
+		upstream := &openAIPassthroughKeepaliveUpstream{responses: []*http.Response{
+			sse(partial + reset), sse(openAIPassthroughKeepaliveSuccessSSE),
+		}}
+		h := newOpenAIPassthroughKeepaliveHandler(t, upstream)
+		c, rec, _ := newOpenAIPassthroughKeepaliveContext(t)
+		h.Responses(c)
+		require.Equal(t, []int64{1}, upstream.callIDs())
+		require.Equal(t, 1, strings.Count(rec.Body.String(), `"delta":"partial"`))
+		require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed"))
+		require.Contains(t, rec.Body.String(), service.OpenAIUpstreamHTTP2StreamErrorCode)
+		require.NotContains(t, rec.Body.String(), "response.completed")
+	})
+}

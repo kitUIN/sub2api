@@ -881,7 +881,8 @@ func (s *SettingService) GetRectifierSettings(ctx context.Context) (*RectifierSe
 		return DefaultRectifierSettings(), nil
 	}
 
-	var settings RectifierSettings
+	// 已保存的旧配置没有 HTTP/2 子开关。只为新字段补默认值，保留显式 false。
+	settings := RectifierSettings{HTTP2StreamErrorEnabled: true}
 	if err := json.Unmarshal([]byte(value), &settings); err != nil {
 		return DefaultRectifierSettings(), nil
 	}
@@ -919,6 +920,20 @@ func (s *SettingService) IsBudgetRectifierEnabled(ctx context.Context) bool {
 		return true // fail-open: 查询失败时默认启用
 	}
 	return settings.Enabled && settings.ThinkingBudgetEnabled
+}
+
+// IsHTTP2StreamErrorRectifierEnabled 只在命中 HTTP/2 断流时查询，普通 502 不依赖整流器。
+func (s *SettingService) IsHTTP2StreamErrorRectifierEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return true
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, gatewayForwardingDBTimeout)
+	defer cancel()
+	settings, err := s.GetRectifierSettings(dbCtx)
+	if err != nil {
+		return true // 与其他整流器一致，查询失败时使用默认值。
+	}
+	return settings.Enabled && settings.HTTP2StreamErrorEnabled
 }
 
 // GetBetaPolicySettings 获取 Beta 策略配置

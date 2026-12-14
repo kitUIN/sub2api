@@ -1476,6 +1476,7 @@ export interface RectifierSettings {
   enabled: boolean;
   thinking_signature_enabled: boolean;
   thinking_budget_enabled: boolean;
+  http2_stream_error_enabled: boolean;
   apikey_signature_enabled: boolean;
   apikey_signature_patterns: string[];
 }

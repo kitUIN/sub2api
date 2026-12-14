@@ -1138,13 +1138,15 @@ export default {
       },
       rectifier: {
         title: 'Request Rectifier',
-        description: 'Automatically fix request parameters and retry when upstream returns specific errors',
+        description: 'Automatically correct request parameters or retry specific upstream errors',
         enabled: 'Enable Request Rectifier',
         enabledHint: 'Master switch - disabling turns off all rectification features',
         thinkingSignature: 'Thinking Signature Rectifier',
         thinkingSignatureHint: 'Automatically strip signatures and retry when upstream returns thinking block signature validation errors',
         thinkingBudget: 'Thinking Budget Rectifier',
         thinkingBudgetHint: 'Automatically set budget to 32000 and retry when upstream returns budget_tokens constraint error (≥1024)',
+        http2StreamError: 'HTTP/2 Stream Error Rectifier',
+        http2StreamErrorHint: 'Treat upstream_http2_stream_error from OpenAI as a retryable 502 before any content reaches the client. Turning this off does not change the retry policy for ordinary HTTP 502 responses.',
         apikeySignature: 'API Key Signature Rectifier',
         apikeySignatureHint:
           'Automatically strip signatures and retry when API Key accounts receive signature-related errors (built-in patterns always apply)',

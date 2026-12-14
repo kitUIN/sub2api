@@ -146,9 +146,17 @@ func TestIsPoolModeRetryableStatus_Account(t *testing.T) {
 			expected:   true,
 		},
 		{
-			name: "unconfigured_uses_default_502_false",
+			name: "unconfigured_uses_default_502",
 			account: &Account{
 				Credentials: map[string]any{"pool_mode": true},
+			},
+			statusCode: 502,
+			expected:   true,
+		},
+		{
+			name: "configured_list_can_exclude_502",
+			account: &Account{
+				Credentials: map[string]any{"pool_mode_retry_status_codes": []any{429}},
 			},
 			statusCode: 502,
 			expected:   false,

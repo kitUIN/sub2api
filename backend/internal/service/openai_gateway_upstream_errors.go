@@ -400,10 +400,11 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverError(
 	shouldDisable bool,
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
-	return s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
+	return s.newOpenAIAccountFailoverErrorWithClassificationHeaders(nil, account, statusCode, responseHeaders, responseHeaders, responseBody, upstreamMsg, shouldDisable, retryableOnSameAccount)
 }
 
 func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHeaders(
+	c *gin.Context,
 	account *Account,
 	statusCode int,
 	responseHeaders http.Header,
@@ -426,6 +427,21 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 		upstreamMsg,
 		retryableOnSameAccount || oauth429Retry,
 	)
+	// 二级中转会把 HTTP/2 重置封装成 502 或流内 error。和本地连接重置一样，
+	// 单凭据只重放一次；池模式仍以账号配置的状态码和次数为准。
+	if account != nil && account.Platform == PlatformOpenAI && !shouldDisable && !failoverErr.IsCredentialFailure() &&
+		isOpenAIHTTP2StreamFailure(statusCode, responseBody) {
+		if !s.http2StreamRectifierEnabled(c) {
+			// 不给传输错误追加同号重试；普通 HTTP 502 仍由账号策略决定。
+			failoverErr.RetryableOnSameAccount = false
+			return failoverErr
+		}
+		failoverErr.RequestScopedTransient = true
+		if !account.IsPoolMode() {
+			failoverErr.RetryableOnSameAccount = true
+			failoverErr.SameAccountRetryMax = 1
+		}
+	}
 	if shouldDisable && account != nil && account.Platform == PlatformOpenAI && failoverErr.RequestScopedTransient {
 		// A configured model cooldown takes precedence over capacity-shed replay.
 		failoverErr.RetryableOnSameAccount = false

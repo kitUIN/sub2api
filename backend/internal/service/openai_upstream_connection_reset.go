@@ -91,6 +91,16 @@ func isOpenAIUpstreamConnectionResetError(err error) bool {
 	return false
 }
 
+// Only HTTP/2 stream resets belong to the rectifier. Preserve the independent
+// replay policy for other connection resets and unexpected EOFs.
+func (s *OpenAIGatewayService) retryableOpenAIConnectionReset(c *gin.Context, err error) bool {
+	if !isOpenAIUpstreamConnectionResetError(err) {
+		return false
+	}
+	code, _ := classifyOpenAIUpstreamStreamReadError(err)
+	return code != OpenAIUpstreamHTTP2StreamErrorCode || s.http2StreamRectifierEnabled(c)
+}
+
 // openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin reports a plugin hand-off
 // that may already have executed upstream. Replaying it could duplicate side
 // effects (and billing), so the reset retry is skipped — the same guard
