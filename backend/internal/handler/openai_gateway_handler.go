@@ -2968,6 +2968,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 	clientReadLimit := service.ResolveOpenAIWSClientReadLimitBytes(h.cfg)
 	service.SetOpenAIWSClientMaxMessageBytesHeader(c.Writer.Header(), clientReadLimit)
+	// Bridges may copy the current handshake's turn metadata into subsequent
+	// response.create frames. The ingress parser honors frame metadata first.
+	c.Header("X-Responses-WebSocket-Turn-Metadata", "client_metadata")
 	wsConn, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{
 		CompressionMode: coderws.CompressionContextTakeover,
 	})

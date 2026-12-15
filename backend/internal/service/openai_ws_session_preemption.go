@@ -39,6 +39,22 @@ type openAIWSSessionPreemptState struct {
 	preempted atomic.Bool
 	mu        sync.Mutex
 	retired   bool
+	waiting   bool // between completed turns, protected by mu
+}
+
+// The read/retire race has one winner. A frame read after ownership changed
+// must never start a new turn on the old lease, even during the close grace.
+func (state *openAIWSSessionPreemptState) setWaiting(waiting bool) bool {
+	if state == nil {
+		return true
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.retired {
+		return false
+	}
+	state.waiting = waiting
+	return true
 }
 
 // Serialize local bindings with retirement. A late handshake/completion or a
@@ -109,12 +125,6 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	if state := openAIWSIngressOwner(ctx); state != nil {
 		return ctx, func() {}, true
 	}
-	var notifyPreempted func()
-	if clientConn != nil {
-		notifyPreempted = func() {
-			_ = clientConn.Close(coderws.StatusTryAgainLater, openAIWSSessionPreemptedCloseReason)
-		}
-	}
 	if s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled && account != nil {
 		switch account.ResolveOpenAIResponsesWebSocketV2Mode(s.cfg.Gateway.OpenAIWS.IngressModeDefault) {
 		case OpenAIWSIngressModePassthrough, OpenAIWSIngressModeHTTPBridge:
@@ -131,33 +141,32 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
 		preemptScope, _ = resolveOpenAIWSExecutionScope(c, firstClientMessage, preemptAPIKeyID)
 	}
-	preemptCtx, cleanup, armed, preemptedPrevious := s.beginOpenAIWSSessionPreemptContext(
-		ctx,
-		account,
-		preemptGroupID,
-		preemptAPIKeyID,
-		preemptScope,
-		false,
-		notifyPreempted,
-	)
-	if !armed {
-		return ctx, func() {}, false
-	}
-	if preemptedPrevious {
+	// Only the retiring owner knows whether a turn was actually interrupted.
+	// Capture small values, not the Gin context or the first (possibly huge) frame.
+	var notifyPreempted func(bool)
+	if clientConn != nil && preemptScope != "" {
 		lane := resolveOpenAIWSExecutionLane(c, firstClientMessage)
 		if lane == "" {
 			lane = "main"
 		}
-		logOpenAIWSModeInfo(
-			"ingress_ws_session_preempted account_id=%d group_id=%d api_key_id=%d identity=thread scope=%s lane=%s close_code=1013",
-			account.ID,
-			preemptGroupID,
-			preemptAPIKeyID,
-			truncateOpenAIWSLogValue(preemptScope, 12),
-			truncateOpenAIWSLogValue(lane, openAIWSIDValueMaxLen),
-		)
+		accountID := account.ID
+		notifyPreempted = func(idle bool) {
+			if idle {
+				logOpenAIWSModeInfo("ingress_ws_idle_replaced account_id=%d close_code=1000", accountID)
+				_ = clientConn.Close(coderws.StatusNormalClosure, "idle connection replaced")
+				return
+			}
+			logOpenAIWSModeInfo(
+				"ingress_ws_session_preempted account_id=%d group_id=%d api_key_id=%d identity=thread scope=%s lane=%s close_code=1013",
+				accountID, preemptGroupID, preemptAPIKeyID, truncateOpenAIWSLogValue(preemptScope, 12), truncateOpenAIWSLogValue(lane, openAIWSIDValueMaxLen),
+			)
+			_ = clientConn.Close(coderws.StatusTryAgainLater, openAIWSSessionPreemptedCloseReason)
+		}
 	}
-	return preemptCtx, cleanup, true
+	preemptCtx, cleanup, armed, _ := s.beginOpenAIWSSessionPreemptContext(
+		ctx, account, preemptGroupID, preemptAPIKeyID, preemptScope, false, notifyPreempted,
+	)
+	return preemptCtx, cleanup, armed
 }
 
 func newOpenAIWSSessionPreemptKey(groupID, apiKeyID int64, sessionHash string) (openAIWSSessionPreemptKey, bool) {
@@ -218,7 +227,7 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 	groupID, apiKeyID int64,
 	sessionHash string,
 	httpIngressWSOneShot bool,
-	notifyPreempted func(),
+	notifyPreempted func(idle bool),
 ) (context.Context, func(), bool, bool) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -242,12 +251,18 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 	preempt := func(lostRemoteOwner bool) {
 		state.whileActive(func() {
 			state.retired = true
-			state.preempted.Store(true)
+			idle := state.waiting
+			cause := errOpenAIWSSessionPreempted
+			if idle {
+				cause = context.Canceled
+			} else {
+				state.preempted.Store(true)
+			}
 			if lostRemoteOwner {
 				clearBindings()
 			}
 			if notifyPreempted == nil {
-				cancel(errOpenAIWSSessionPreempted)
+				cancel(cause)
 				return
 			}
 			// 取消会让 coder 立即关掉正在读写的客户端连接，关闭帧必须先于取消发出；
@@ -255,14 +270,14 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 			notified := make(chan struct{})
 			go func() {
 				defer close(notified)
-				notifyPreempted()
+				notifyPreempted(idle)
 			}()
 			go func() {
 				select {
 				case <-notified:
 				case <-time.After(openAIWSSessionPreemptCloseGrace):
 				}
-				cancel(errOpenAIWSSessionPreempted)
+				cancel(cause)
 			}()
 		})
 	}

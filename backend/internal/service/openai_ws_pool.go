@@ -101,15 +101,16 @@ type openAIWSHandshakeCompatibilityKey struct {
 }
 
 type openAIWSConnLease struct {
-	pool       *openAIWSConnPool
-	accountID  int64
-	conn       *openAIWSConn
-	queueWait  time.Duration
-	connPick   time.Duration
-	idleBefore time.Duration
-	ageBefore  time.Duration
-	reused     bool
-	released   atomic.Bool
+	pool         *openAIWSConnPool
+	accountID    int64
+	conn         *openAIWSConn
+	queueWait    time.Duration
+	connPick     time.Duration
+	dialDuration time.Duration
+	idleBefore   time.Duration
+	ageBefore    time.Duration
+	reused       bool
+	released     atomic.Bool
 }
 
 func (l *openAIWSConnLease) activeConn() (*openAIWSConn, error) {
@@ -1433,7 +1434,9 @@ retryAcquire:
 		ap.mu.Unlock()
 		closeOpenAIWSConns(evicted)
 
+		dialStart := time.Now()
 		conn, dialErr := p.dialConn(ctx, req)
+		dialDuration := time.Since(dialStart)
 
 		ap = p.getOrCreateAccountPool(accountID)
 		ap.mu.Lock()
@@ -1474,7 +1477,7 @@ retryAcquire:
 		ap.signalChangedLocked()
 		ap.mu.Unlock()
 		p.metrics.acquireCreateTotal.Add(1)
-		lease := &openAIWSConnLease{pool: p, accountID: accountID, conn: conn, connPick: connPick}
+		lease := &openAIWSConnLease{pool: p, accountID: accountID, conn: conn, connPick: connPick, dialDuration: dialDuration}
 		p.recordLastSuccessfulAcquire(accountID, acquireGeneration, req)
 		p.ensureTargetIdleAsync(accountID)
 		return lease, nil

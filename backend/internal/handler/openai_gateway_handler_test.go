@@ -23,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
+	gorillaws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -1150,6 +1151,30 @@ func TestOpenAIResponsesWebSocket_AnnouncesClientReadLimit(t *testing.T) {
 
 	require.NotNil(t, resp)
 	require.Equal(t, "100663296", resp.Header.Get("x-codex-websocket-max-message-bytes"))
+	require.Equal(t, "client_metadata", resp.Header.Get("X-Responses-WebSocket-Turn-Metadata"))
+}
+
+// Use the HTTP bridge's WebSocket implementation, not the server library as
+// both endpoints. A model-less frame stops at validation, before any upstream.
+func TestOpenAIResponsesWebSocket_CompressedBridgeFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.cfg = &config.Config{}
+	server := newOpenAIWSHandlerTestServer(t, h, middleware.AuthSubject{UserID: 1, Concurrency: 1})
+	defer server.Close()
+	dialer := gorillaws.Dialer{EnableCompression: true, HandshakeTimeout: 3 * time.Second}
+	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/openai/v1/responses", nil)
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Contains(t, resp.Header.Get("Sec-WebSocket-Extensions"), "permessage-deflate")
+	payload := `{"type":"response.create","input":"` + strings.Repeat("x", 256<<10) + `"}`
+	require.NoError(t, conn.WriteMessage(gorillaws.TextMessage, []byte(payload)))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+	_, _, err = conn.ReadMessage()
+	var closeErr *gorillaws.CloseError
+	require.ErrorAs(t, err, &closeErr)
+	require.Equal(t, gorillaws.ClosePolicyViolation, closeErr.Code)
+	require.Contains(t, closeErr.Text, "model is required")
 }
 
 func TestOpenAIResponsesWebSocket_IngressLeaseReleasedOnEarlyReturn(t *testing.T) {

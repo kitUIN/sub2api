@@ -584,3 +584,69 @@ func TestOpenAIWSIngressWeakIdentityIsStickyButNeverOwnsExecution(t *testing.T) 
 		})
 	}
 }
+
+func TestOpenAIWSIngressSessionPreemptionBetweenTurns(t *testing.T) {
+	for _, resumed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resumed=%t", resumed), func(t *testing.T) {
+			svc := &OpenAIGatewayService{}
+			account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+			closer := &openAIWSPreemptCloseRecorder{closed: make(chan struct{})}
+			begin := func(client openAIWSPreemptClientCloser) (context.Context, func()) {
+				ctx, cleanup, armed := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-a"), account, []byte(`{"type":"response.create","input":"hello"}`), client)
+				require.True(t, armed)
+				return ctx, cleanup
+			}
+			first, cleanup := begin(closer)
+			defer cleanup()
+			owner := openAIWSIngressOwner(first)
+			require.True(t, owner.setWaiting(true))
+			if resumed {
+				require.True(t, owner.setWaiting(false))
+			}
+			next, finish := begin(nil)
+			defer finish()
+			require.False(t, owner.setWaiting(false), "late data must not rearm a retired owner")
+			select {
+			case <-closer.closed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("close not sent")
+			}
+			want := coderws.StatusNormalClosure
+			if resumed {
+				want = coderws.StatusTryAgainLater
+			}
+			require.Equal(t, []coderws.StatusCode{want}, closer.codes)
+			select {
+			case <-first.Done():
+			case <-time.After(2 * time.Second):
+				t.Fatal("owner not canceled")
+			}
+			require.Equal(t, resumed, isOpenAIWSSessionPreempted(first))
+			require.NoError(t, next.Err())
+		})
+	}
+}
+
+func TestOpenAIWSIdleReplacementAcrossOwners(t *testing.T) {
+	cache := &openAIWSSessionPreemptCacheStub{GatewayCache: &stubGatewayCache{}}
+	a := &OpenAIGatewayService{cache: cache}
+	b := &OpenAIGatewayService{cache: cache}
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	closer := &openAIWSPreemptCloseRecorder{closed: make(chan struct{})}
+	first, cleanup, armed := a.BeginOpenAIWSIngressSessionPreemptionWithClient(context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-a"), account, nil, closer)
+	require.True(t, armed)
+	defer cleanup()
+	require.True(t, openAIWSIngressOwner(first).setWaiting(true))
+	next, finish, armed := b.BeginOpenAIWSIngressSessionPreemption(context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-a"), account, nil)
+	require.True(t, armed)
+	defer finish()
+	select {
+	case <-closer.closed:
+	case <-time.After(2*openAIWSSessionPreemptWatchInterval + time.Second):
+		t.Fatal("remote idle connection not retired")
+	}
+	require.Equal(t, []coderws.StatusCode{coderws.StatusNormalClosure}, closer.codes)
+	require.False(t, isOpenAIWSSessionPreempted(first))
+	require.False(t, openAIWSIngressOwner(first).setWaiting(false))
+	require.NoError(t, next.Err())
+}

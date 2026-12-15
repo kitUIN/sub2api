@@ -564,6 +564,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	readClientMessage := func() ([]byte, error) {
+		owner := openAIWSIngressOwner(ctx)
+		if !owner.setWaiting(true) {
+			return nil, context.Canceled
+		}
 		idleTimeout := s.openAIWSIngressInterTurnIdleTimeout()
 		msgType, payload, readErr := ReadOpenAIWSClientMessage(
 			ctx,
@@ -572,6 +576,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			coderws.StatusNormalClosure,
 			"websocket idle timeout",
 		)
+		if !owner.setWaiting(false) {
+			return nil, context.Canceled
+		}
 		if readErr != nil {
 			var closeErr *OpenAIWSClientCloseError
 			if errors.As(readErr, &closeErr) && closeErr.StatusCode() == coderws.StatusNormalClosure {
@@ -1144,7 +1151,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			baseAcquireReq.Headers = updatedHeaders
 		}
 		logOpenAIWSModeInfo(
-			"ingress_ws_upstream_connected account_id=%d turn=%d conn_id=%s conn_reused=%v conn_idle_ms=%d conn_age_ms=%d upstream_pings=%d conn_pick_ms=%d queue_wait_ms=%d preferred_conn_id=%s",
+			"ingress_ws_upstream_connected account_id=%d turn=%d conn_id=%s conn_reused=%v conn_idle_ms=%d conn_age_ms=%d upstream_pings=%d conn_pick_ms=%d queue_wait_ms=%d dial_ms=%d preferred_conn_id=%s",
 			account.ID,
 			turn,
 			truncateOpenAIWSLogValue(connID, openAIWSIDValueMaxLen),
@@ -1154,6 +1161,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			lease.UpstreamPingCount(),
 			lease.ConnPickDuration().Milliseconds(),
 			lease.QueueWaitDuration().Milliseconds(),
+			lease.dialDuration.Milliseconds(),
 			truncateOpenAIWSLogValue(preferred, openAIWSIDValueMaxLen),
 		)
 		return lease, nil
@@ -2181,6 +2189,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if result == nil {
 			return errors.New("websocket turn result is nil")
 		}
+		// A retained lease has no new dial event. Record each turn separately
+		// without parsing its input again or logging identifiers or request data.
+		logOpenAIWSModeInfo("ingress_ws_turn_timing account_id=%d turn=%d payload_bytes=%d has_previous_response_id=%v first_token_ms=%d duration_ms=%d",
+			account.ID, turn, len(outbound), currentPreviousResponseID != "", openAIWSFirstTokenMsForLog(result.FirstTokenMs), result.Duration.Milliseconds())
 		responseID := strings.TrimSpace(result.RequestID)
 		if currentPreviousResponseID == "" {
 			lastTurnMigratedInstructions = ""
