@@ -3016,3 +3016,72 @@ func TestOpenAIGatewayService_OAuthLegacy_GroupForceOpenAIUltrafast(t *testing.T
 		require.Nil(t, upstream.lastReq)
 	})
 }
+
+func TestResponsesCacheableCodexDefaults(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
+	const user = `{"type":"message","role":"user","content":"hi"}`
+	const developer = `{"type":"message","role":"developer","content":"custom"}`
+	const system = `{"type":"message","role":"system","content":"custom"}`
+	for _, tc := range []struct {
+		name, model, fields string
+		want                []string
+	}{
+		{"ordinary", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"}]`, []string{"base", "hi"}},
+		{"string", "gpt-6.2-sol", `"input":"hi"`, []string{"base", "hi"}},
+		{"client base", "gpt-6.3-astra", `"input":[{"role":"developer","content":[{"type":"input_text","text":"custom"}]},{"role":"user","content":"hi"}]`, []string{"custom", "hi"}},
+		{"update before user", "gpt-6.3-astra", `"input":[` + update + `,` + user + `]`, []string{"update", "base", "hi"}},
+		{"update before client base", "gpt-6.3-astra", `"input":[` + update + `,` + developer + `,` + user + `]`, []string{"update", "custom", "hi"}},
+		{"update before system", "gpt-6.3-astra", `"input":[` + update + `,` + system + `,` + user + `]`, []string{"update", "base", "custom", "hi"}},
+		{"sol update before user", "gpt-6.2-sol", `"input":[` + update + `,` + user + `]`, []string{"update", "base", "hi"}},
+		{"sol update before client base", "gpt-6.2-sol", `"input":[` + update + `,` + developer + `,` + user + `]`, []string{"update", "custom", "hi"}},
+		{"sol update before system", "gpt-6.2-sol", `"input":[` + update + `,` + system + `,` + user + `]`, []string{"update", "base", "custom", "hi"}},
+		{"append", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"},{"role":"assistant","content":"OK"},{"role":"user","content":"again"}]`, []string{"base", "hi", "OK", "again"}},
+		{"explicit", "gpt-6.3-astra", `"instructions":"current turn","input":"hi"`, []string{"base", "current turn", "hi"}},
+		{"legacy", "gpt-6.1-sol", `"input":"hi"`, []string{"base", "hi"}},
+		{"legacy system", "gpt-6.1-sol", `"instructions":"current turn","input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, []string{"base", "current turn", "custom", "hi"}},
+		{"system", "gpt-6.2-astra", `"input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, []string{"base", "custom", "hi"}},
+		{"system with explicit instructions", "gpt-6.3-astra", `"instructions":"current turn","input":[{"role":"system","content":"custom"},{"role":"user","content":"hi"}]`, []string{"base", "current turn", "custom", "hi"}},
+		{"system json object", "gpt-6.2-sol", `"text":{"format":{"type":"json_object"}},"input":[{"role":"system","content":"Return JSON."},{"role":"user","content":"hi"}]`, []string{"base", "Return JSON.", "hi"}},
+		{"mid-turn system after user", "gpt-6.3-astra", `"input":[{"role":"user","content":"hi"},{"role":"system","content":"mid reminder"}]`, []string{"base", "hi", "mid reminder"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\ndata: [DONE]\n\n")),
+			}}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+			account := &Account{
+				ID: 123, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+				Credentials: map[string]any{"access_token": "test"},
+				Extra:       map[string]any{"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeOff},
+			}
+			_, err := svc.Forward(context.Background(), c, account, []byte(fmt.Sprintf(`{"model":%q,"stream":true,"prompt_cache_key":"stable",%s}`, tc.model, tc.fields)))
+			require.NoError(t, err)
+			out := gjson.ParseBytes(upstream.lastBody)
+			require.False(t, out.Get("instructions").Exists())
+			items := out.Get("input").Array()
+			require.Len(t, items, len(tc.want))
+			for i, want := range tc.want {
+				role := "developer"
+				switch want {
+				case "update":
+					require.JSONEq(t, update, items[i].Raw)
+					continue
+				case "base":
+					want = defaultCodexSynthInstructions(tc.model)
+				case "hi", "again":
+					role = "user"
+				case "OK":
+					role = "assistant"
+				}
+				require.Equal(t, role, items[i].Get("role").String(), "input[%d]", i)
+				require.Equal(t, want, codexRawInstructionText(items[i]), "input[%d]", i)
+			}
+			require.Equal(t, "stable", out.Get("prompt_cache_key").String())
+		})
+	}
+}
