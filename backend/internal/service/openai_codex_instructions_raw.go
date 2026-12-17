@@ -126,7 +126,7 @@ func appendCodexImageBridgeInstructionsRaw(body []byte) ([]byte, bool, error) {
 	found := false
 	input.ForEach(func(_, item gjson.Result) bool {
 		role, kind := item.Get("role").String(), item.Get("type")
-		if len(items) == at && (role == "developer" || kind.String() == "additional_tools") {
+		if len(items) == at && (role == "developer" || isCodexPrefixMetadata(kind.String())) {
 			at++
 		}
 		if (role == "developer" || role == "system") && (!kind.Exists() || kind.String() == "message") {
@@ -280,20 +280,20 @@ func rewriteCodexInstructionsRawWithBasePrompt(body []byte, resolveBase func(mod
 	inputSupported := !input.Exists() || input.Type == gjson.Null || input.Type == gjson.String || inputIsArray
 
 	at := 0
-	inLeadingAdditionalTools := true
+	inLeadingMetadata := true
 	inLeadingPrefix := true
 	plan := codexInstructionPlan{canPrepend: inputSupported && !continuation}
 	hasSystem := false
 	if inputIsArray {
 		input.ForEach(func(_, item gjson.Result) bool {
 			if !item.IsObject() {
-				inLeadingAdditionalTools = false
+				inLeadingMetadata = false
 				inLeadingPrefix = false
 				return true
 			}
 			kind := item.Get("type")
-			if kind.String() == "additional_tools" {
-				if inLeadingAdditionalTools {
+			if isCodexPrefixMetadata(kind.String()) {
+				if inLeadingMetadata {
 					at++
 				}
 				return true
@@ -310,10 +310,10 @@ func rewriteCodexInstructionsRawWithBasePrompt(body []byte, resolveBase func(mod
 				}
 			} else if !plan.hasBase && plan.canPrepend {
 				text := codexRawInstructionText(item)
-				plan.hasBase = isCodexOfficialBasePrompt(text) || (inLeadingAdditionalTools && role == "developer" &&
+				plan.hasBase = isCodexOfficialBasePrompt(text) || (inLeadingMetadata && role == "developer" &&
 					(!kind.Exists() || kind.String() == "message") && text != codexImageGenerationBridgeText && openai.IsGPT62OrLater(model.String()))
 			}
-			inLeadingAdditionalTools = false
+			inLeadingMetadata = false
 			return true
 		})
 	}

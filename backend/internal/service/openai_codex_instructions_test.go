@@ -17,6 +17,7 @@ func TestCodexImageBridgeRawMatchesConvertedBody(t *testing.T) {
 	for _, input := range []string{
 		`[]`, `"draw"`,
 		`[{"type":"additional_tools"},{"role":"developer","content":"rules"},{"role":"user","content":"<sub2api-codex-image-generation>"}]`,
+		`[{"type":"configuration_update","reasoning":{"effort":"low"}},{"role":"developer","content":"You are Codex."},{"role":"user","content":"draw"}]`,
 		`[{"role":"user","content":"draw"},{"role":"system","content":[{"type":"input_text","text":"\u003csub2api-codex-"},{"type":"text","text":"image-generation>"}]}]`,
 	} {
 		body := []byte(`{"model":"gpt-5.5","tools":[{"type":"image_generation"}],"input":` + input + `}`)
@@ -55,6 +56,7 @@ func TestCodexInputHasOfficialBasePrompt(t *testing.T) {
 		{name: "string content", body: `{"input":[{"role":"developer","content":"You are Codex, a coding agent."}]}`, want: true},
 		{name: "array content with leading whitespace", body: `{"input":[{"role":"developer","content":[{"type":"input_text","text":" \n\tYou are Codex, a coding agent."}]}]}`, want: true},
 		{name: "after leading additional_tools", body: `{"input":[{"type":"additional_tools","id":"at_1","tools":[]},{"role":"developer","content":"You are Codex, a coding agent."}]}`, want: true},
+		{name: "after leading configuration", body: `{"input":[{"type":"configuration_update","reasoning":{"effort":"low"}},{"role":"developer","content":"You are Codex."}]}`, want: true},
 		{name: "developer after user message is ignored", body: `{"input":[{"role":"user","content":"Hi"},{"role":"developer","content":"You are Codex, a coding agent."}]}`},
 		{name: "prefix after other text", body: `{"input":[{"role":"developer","content":"Quoted example: You are Codex"}]}`},
 		{name: "prefix only in second part", body: `{"input":[{"role":"developer","content":[{"type":"input_text","text":"Other guidance"},{"type":"input_text","text":"You are Codex"}]}]}`},
@@ -123,6 +125,7 @@ func TestMoveCodexInstructionsToInput_Prefix(t *testing.T) {
 		replacement      = `{"type":"message","role":"developer","content":[{"type":"input_text","text":"�A"}]}`
 		clientBase       = `{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, client prompt."}]}`
 		tools            = `{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]}`
+		update           = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
 		user             = `{"type":"message","role":"user","content":"hi"}`
 		continuation     = `{"previous_response_id":"resp_1","input":[` + user + `]}`
 		withInstructions = `{"previous_response_id":"resp_1","instructions":"  Follow project rules.  ","input":[` + user + `]}`
@@ -135,6 +138,9 @@ func TestMoveCodexInstructionsToInput_Prefix(t *testing.T) {
 		wantModified bool
 	}{
 		{"no instructions", `{"input":[` + user + `]}`, basePrompt, `{"input":[` + base + `,` + user + `]}`, true},
+		{"configuration before existing base", `{"input":[` + update + `,` + clientBase + `,` + user + `]}`, basePrompt, `{"input":[` + update + `,` + clientBase + `,` + user + `]}`, false},
+		{"configuration and tools before synthesized base", `{"input":[` + update + `,` + tools + `,` + user + `]}`, basePrompt, `{"input":[` + update + `,` + tools + `,` + base + `,` + user + `]}`, true},
+		{"mid-turn configuration stays in history", `{"input":[` + user + `,` + update + `,` + clientBase + `]}`, basePrompt, `{"input":[` + base + `,` + user + `,` + update + `,` + clientBase + `]}`, true},
 		{"custom instructions", `{"instructions":"  Follow project rules.  ","input":[` + user + `]}`, basePrompt, `{"input":[` + base + `,` + custom + `,` + user + `]}`, true},
 		{"lone surrogate before literal A", `{"instructions":"\uD800A","input":[` + user + `]}`, basePrompt, `{"input":[` + base + `,` + replacement + `,` + user + `]}`, true},
 		{"lone surrogate before escaped A", `{"instructions":"\uD800\u0041","input":[` + user + `]}`, basePrompt, `{"input":[` + base + `,` + replacement + `,` + user + `]}`, true},

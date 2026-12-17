@@ -14,6 +14,20 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestCodexPromptPrefixAfterConfigurationUpdate(t *testing.T) {
+	const update = `{"type":"configuration_update","reasoning":{"effort":"low"}}`
+	for _, guidance := range []string{"You are Codex, client prompt.", "Project policy."} {
+		input := `[` + update + `,{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + guidance + `"}]},{"role":"user","content":"hi"}]`
+		body := `{"model":"gpt-6.3-astra","store":false,"stream":true,"input":` + input + `}`
+		for _, passthrough := range []bool{false, true} {
+			upstream := instructionsEchoUpstream("null")
+			_, _, err := instructionsEchoForward(t, instructionsEchoOAuthAccount(passthrough), upstream, body)
+			require.NoError(t, err)
+			require.Equal(t, input, gjson.GetBytes(upstream.lastBody, "input").Raw, "passthrough=%t", passthrough)
+		}
+	}
+}
+
 func TestCodexPromptPrefixWithClientDeveloperMessages(t *testing.T) {
 	const history = `{"type":"message","role":"developer","content":[{"type":"input_text","text":"base"}]},{"type":"message","role":"developer","content":"project"},{"type":"message","role":"user","content":"one"}`
 	for _, model := range []string{"gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.4-astra", "gpt-6.4-sol", "gpt-6.10-terra", "gpt-7", "gpt-7-codex"} {

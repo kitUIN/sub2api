@@ -4918,6 +4918,12 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexRawInstruct
 		return frames
 	}
 
+	t.Run("configuration before client base preserves the original prefix", func(t *testing.T) {
+		const input = `[{"type":"configuration_update","reasoning":{"effort":"low"}},{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, client prompt."}]},{"role":"user","content":"hi"}]`
+		frames := exchange(t, "[]", create+`"input":`+input+`}`)
+		require.Equal(t, input, gjson.GetBytes(frames[0], "input").Raw)
+	})
+
 	t.Run("changed instructions replace earlier guidance across three turns", func(t *testing.T) {
 		const first = `{"type":"response.create","model":"gpt-5.5","store":false,`
 		frames := exchange(t, "[]",

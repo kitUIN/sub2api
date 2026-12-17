@@ -25,13 +25,18 @@ func isCodexOfficialBasePrompt(text string) bool {
 	return false
 }
 
+// Tool declarations and configuration updates can precede the developer
+// prefix. Keep them in place when looking for or inserting instructions.
+func isCodexPrefixMetadata(kind any) bool {
+	return kind == openAIAdditionalToolsItemType || kind == responsesConfigurationUpdate
+}
+
 // codexInputHasOfficialBasePrompt reports whether the leading developer prefix
-// of input (after any leading additional_tools items) already contains an
-// official Codex base prompt.
+// already contains an official Codex base prompt.
 func codexInputHasOfficialBasePrompt(body []byte) bool {
 	found := false
 	parseRawJSONView(body).Get("input").ForEach(func(_, item gjson.Result) bool {
-		if item.Get("type").String() == "additional_tools" {
+		if isCodexPrefixMetadata(item.Get("type").String()) {
 			return true
 		}
 		if item.Get("role").String() != "developer" {
@@ -49,7 +54,7 @@ func codexInputInstructionContext(input []any, checkTurn bool) (hasBase, laterGu
 	leading := true
 	for _, raw := range input {
 		item, _ := raw.(map[string]any)
-		if item["type"] == "additional_tools" {
+		if isCodexPrefixMetadata(item["type"]) {
 			continue
 		}
 		if item["role"] != "developer" {
@@ -88,7 +93,7 @@ func codexClientSuppliesPrefix(model string, input any) bool {
 	items, _ := input.([]any)
 	for _, raw := range items {
 		item, _ := raw.(map[string]any)
-		if item["type"] == "additional_tools" {
+		if isCodexPrefixMetadata(item["type"]) {
 			continue
 		}
 		if item["role"] != "developer" || (item["type"] != nil && item["type"] != "message") || !openai.IsGPT62OrLater(model) {
@@ -138,7 +143,7 @@ func codexMutableInputSlice(reqBody map[string]any) ([]any, bool) {
 }
 
 // appendCodexDeveloperMessageToInput appends a developer message right after
-// leading additional_tools and developer items, deduplicating by marker.
+// leading metadata and developer items, deduplicating by marker.
 func appendCodexDeveloperMessageToInput(reqBody map[string]any, text, marker string) bool {
 	if len(reqBody) == 0 || strings.TrimSpace(text) == "" {
 		return false
@@ -156,7 +161,7 @@ func appendCodexDeveloperMessageToInput(reqBody map[string]any, text, marker str
 		if !ok {
 			break
 		}
-		if item["type"] == "additional_tools" || item["role"] == "developer" {
+		if isCodexPrefixMetadata(item["type"]) || item["role"] == "developer" {
 			at++
 			continue
 		}
@@ -240,7 +245,7 @@ func normalizeCodexSystemTextParts(content any) {
 }
 
 // moveCodexInstructionsToInput prepends official basePrompt and non-empty
-// top-level instructions as developer messages after leading additional_tools,
+// top-level instructions as developer messages after leading metadata,
 // then removes top-level instructions. Continuation requests keep non-empty
 // instructions at top level and only strip blank or non-string values.
 func moveCodexInstructionsToInput(reqBody map[string]any, basePrompt string) bool {
@@ -260,7 +265,7 @@ func moveCodexInstructionsToInput(reqBody map[string]any, basePrompt string) boo
 	at := 0
 	for at < len(input) {
 		item, _ := input[at].(map[string]any)
-		if item["type"] != "additional_tools" {
+		if !isCodexPrefixMetadata(item["type"]) {
 			break
 		}
 		at++
