@@ -939,6 +939,29 @@ func TestPassthroughLifecycle_OAuthCodexRewritesInstructionsAndPreservesOfficial
 	gin.SetMode(gin.TestMode)
 	const toolsRaw = `[{"type":"function","name":"lookup","parameters":{"z":1,"a":2}}]`
 
+	t.Run("prewarm keeps instructions out of the input history", func(t *testing.T) {
+		upstream := newStagedPassthroughConn()
+		cfg := passthroughLifecycleConfig()
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		account := instructionsEchoOAuthAccount(true)
+		account.Extra["openai_oauth_responses_websockets_v2_mode"] = OpenAIWSIngressModePassthrough
+		server, _ := startPassthroughLifecycleServer(t, t.Context(), newPassthroughLifecycleService(cfg, upstream), account)
+		defer server.Close()
+		const frame = `{"type":"response.create","model":"gpt-6.3-astra","generate":false,"input":[],"instructions":"client rules","tools":` + toolsRaw + `}`
+		client := dialPassthroughLifecycleClientWithPayload(t, server, frame)
+		defer func() { _ = client.CloseNow() }()
+
+		forwarded := requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+		require.Equal(t, gjson.False, gjson.GetBytes(forwarded, "generate").Type)
+		require.Equal(t, "[]", gjson.GetBytes(forwarded, "input").Raw)
+		require.Equal(t, "client rules", gjson.GetBytes(forwarded, "instructions").String())
+		require.Equal(t, toolsRaw, gjson.GetBytes(forwarded, "tools").Raw)
+		upstream.Send(`{"type":"response.completed","response":{"id":"resp_warm","output":[]}}`)
+		event, err := readPassthroughLifecycleFrame(t, client, 3*time.Second)
+		require.NoError(t, err)
+		require.Equal(t, "resp_warm", gjson.GetBytes(event, "response.id").String())
+	})
+
 	t.Run("rewrites instructions and system message while preserving tools bytes", func(t *testing.T) {
 		controlCtx, cancelControl := context.WithCancelCause(context.Background())
 		defer cancelControl(context.Canceled)

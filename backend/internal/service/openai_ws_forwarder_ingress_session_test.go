@@ -4918,6 +4918,21 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexRawInstruct
 		return frames
 	}
 
+	t.Run("empty Lite prewarm keeps the first turn incremental", func(t *testing.T) {
+		const lite = `{"type":"response.create","model":"gpt-6.3-astra","store":false,"client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":"true"},`
+		const delta = `[{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"lookup"}]},{"type":"message","role":"developer","content":"client rules"},{"role":"user","content":"hi"}]`
+		frames := exchange(t, "[]",
+			lite+`"generate":false,"input":[]}`,
+			lite+`"previous_response_id":"resp_first","input":`+delta+`}`,
+		)
+		require.Equal(t, gjson.False, gjson.GetBytes(frames[0], "generate").Type)
+		require.Equal(t, "[]", gjson.GetBytes(frames[0], "input").Raw)
+		require.False(t, gjson.GetBytes(frames[0], "instructions").Exists())
+		require.Equal(t, "resp_first", gjson.GetBytes(frames[1], "previous_response_id").String())
+		require.False(t, gjson.GetBytes(frames[1], "generate").Exists())
+		require.JSONEq(t, delta, gjson.GetBytes(frames[1], "input").Raw)
+	})
+
 	t.Run("configuration before client base preserves the original prefix", func(t *testing.T) {
 		const input = `[{"type":"configuration_update","reasoning":{"effort":"low"}},{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, client prompt."}]},{"role":"user","content":"hi"}]`
 		frames := exchange(t, "[]", create+`"input":`+input+`}`)

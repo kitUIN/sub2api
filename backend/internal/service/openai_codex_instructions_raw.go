@@ -244,7 +244,7 @@ func rewriteCodexInstructionsRaw(account *Account, body []byte) ([]byte, error) 
 func rewriteCodexInstructionsRawWithBasePrompt(body []byte, resolveBase func(model string) string) ([]byte, error) {
 	// Find the relevant top-level values in one pass. In particular, avoid
 	// rescanning a large tools/input array for every absent optional field.
-	var instructions, input, model, prev, conversation gjson.Result
+	var instructions, input, model, prev, conversation, eventType, generate gjson.Result
 	parseRawJSONView(body).ForEach(func(key, value gjson.Result) bool {
 		var dst *gjson.Result
 		switch key.Str {
@@ -258,6 +258,10 @@ func rewriteCodexInstructionsRawWithBasePrompt(body []byte, resolveBase func(mod
 			dst = &prev
 		case "conversation":
 			dst = &conversation
+		case "type":
+			dst = &eventType
+		case "generate":
+			dst = &generate
 		}
 		if dst != nil && !dst.Exists() {
 			*dst = value
@@ -276,13 +280,17 @@ func rewriteCodexInstructionsRawWithBasePrompt(body []byte, resolveBase func(mod
 	}
 
 	continuation := (prev.Type == gjson.String && strings.TrimSpace(prev.String()) != "") || conversation.Type != gjson.Null
+	// A WS prewarm seeds the history referenced by the first generated turn.
+	// Codex can defer its tools and developer prefix until that turn. Keep
+	// the warmup input intact and leave request-scoped instructions in place.
+	prewarm := eventType.Str == "response.create" && generate.Type == gjson.False
 	inputIsArray := input.IsArray()
 	inputSupported := !input.Exists() || input.Type == gjson.Null || input.Type == gjson.String || inputIsArray
 
 	at := 0
 	inLeadingMetadata := true
 	inLeadingPrefix := true
-	plan := codexInstructionPlan{canPrepend: inputSupported && !continuation}
+	plan := codexInstructionPlan{canPrepend: inputSupported && !continuation && !prewarm}
 	hasSystem := false
 	if inputIsArray {
 		input.ForEach(func(_, item gjson.Result) bool {

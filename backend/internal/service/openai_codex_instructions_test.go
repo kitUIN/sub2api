@@ -298,6 +298,31 @@ func TestAppendCodexDeveloperMessageToInput_PreservesLeadingPrefix(t *testing.T)
 	require.Equal(t, "user", item3["role"])
 }
 
+func TestRewriteCodexInstructionsRaw_WebSocketPrewarm(t *testing.T) {
+	account := instructionsEchoOAuthAccount(false)
+	const create = `{"type":"response.create","model":"gpt-6.3-astra",`
+	for _, frame := range []string{
+		create + `"generate":false,"input":[]}`,
+		create + `"generate":false,"instructions":"per-request rules","tools":[{"type":"function","name":"lookup"}]}`,
+		create + `"input":[{"role":"developer","content":"client rules"}],"generate":false}`,
+	} {
+		got, err := rewriteCodexInstructionsRaw(account, []byte(frame))
+		require.NoError(t, err)
+		require.Equal(t, frame, string(got))
+	}
+
+	for _, frame := range []string{
+		create + `"input":[]}`,
+		create + `"generate":true,"input":[]}`,
+		create + `"generate":"false","input":[]}`,
+		`{"model":"gpt-6.3-astra","generate":false,"input":[]}`,
+	} {
+		got, err := rewriteCodexInstructionsRaw(account, []byte(frame))
+		require.NoError(t, err)
+		requireCodexDeveloperInstructions(t, got, 0, defaultCodexSynthInstructions("gpt-6.3-astra"))
+	}
+}
+
 func TestRewriteCodexInstructionsRaw_PreservesUnescapedHTML(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.6","instructions":"Use <tag> & > safely.","input":[{"type":"message","role":"system","content":"System <rule> & >"},{"type":"message","role":"user","content":"hi"}]}`)
 	rewritten, err := rewriteCodexInstructionsRaw(&Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}, body)
