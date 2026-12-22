@@ -139,7 +139,14 @@ func (s *OpenAIGatewayService) BeginOpenAIWSIngressSessionPreemptionWithClient(
 	preemptGroupID := getOpenAIGroupIDFromContext(c)
 	preemptAPIKeyID := getAPIKeyIDFromContext(c)
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
-		preemptScope, _ = resolveOpenAIWSExecutionScope(c, firstClientMessage, preemptAPIKeyID)
+		var threadID string
+		preemptScope, threadID = resolveOpenAIWSExecutionScope(c, firstClientMessage, preemptAPIKeyID)
+		if threadID != "" && preemptScope == "" {
+			// Keep this socket connection-local even if a failover frame omits
+			// the original memory metadata. No registry entry or Redis lease.
+			local := &openAIWSSessionPreemptState{}
+			return context.WithValue(ctx, openAIWSSessionPreemptContextKey{}, local), func() {}, true
+		}
 	}
 	// Only the retiring owner knows whether a turn was actually interrupted.
 	// Capture small values, not the Gin context or the first (possibly huge) frame.

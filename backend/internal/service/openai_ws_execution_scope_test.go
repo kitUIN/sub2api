@@ -206,11 +206,13 @@ func TestResolveOpenAIWSExecutionScope(t *testing.T) {
 		"session-id":               "root-session",
 		openAIWSTurnMetadataHeader: `{"session_id":"root-session","thread_id":"thread-a","request_kind":"memory","thread_source":"memory_consolidation"}`,
 	}
-	byMemory, memoryThread := resolveOpenAIWSExecutionScope(newOpenAIWSExecutionScopeTestContext(memoryHeaders), bodyFirst, 11)
-	require.Len(t, byMemory, 16)
+	memoryCtx := newOpenAIWSExecutionScopeTestContext(memoryHeaders)
+	byMemory, memoryThread := resolveOpenAIWSExecutionScope(memoryCtx, bodyFirst, 11)
+	require.Empty(t, byMemory, "同线程的并发记忆整理不得共享 WS 连接和 turn state")
 	require.Equal(t, "thread-a", memoryThread)
-	require.NotEqual(t, byThread, byMemory, "同线程的记忆整理请求不得与用户 turn 同键")
-	require.Equal(t, byMemory, scopeOf(memoryHeaders, bodyRetry, 11), "记忆整理重连仍命中同一键")
+	require.Empty(t, scopeOf(memoryHeaders, bodyRetry, 11))
+	oneShotMemory, _ := deriveOpenAISessionHashes("openai_ws_exec:11|thread=thread-a|kind=memory")
+	require.Equal(t, oneShotMemory, resolveOpenAIWSOneShotStateScope(memoryCtx, bodyFirst, 11))
 	for _, kind := range []string{"turn", "prewarm", "compaction"} {
 		sameLane := map[string]string{
 			"session-id":               "root-session",
@@ -222,7 +224,6 @@ func TestResolveOpenAIWSExecutionScope(t *testing.T) {
 	byScorer := scopeOf(map[string]string{openAIWSThreadIDHeader: "thread-a", openAISubagentHeader: "guardian"}, bodyFirst, 11)
 	require.Len(t, byScorer, 16)
 	require.NotEqual(t, byThread, byScorer, "无线程元数据的子智能体请求不得与用户 turn 同键")
-	require.NotEqual(t, byMemory, byScorer)
 
 	for _, header := range []string{"session-id", "session_id", "conversation_id", "x-client-request-id"} {
 		require.Empty(t, scopeOf(map[string]string{header: "root-session"}, bodyFirst, 11), header)

@@ -20,8 +20,8 @@ const (
 	//               新连接上也是先 warmup 再在同一连接发 turn
 	//   compaction  上下文压缩：在两次采样之间顺序执行，复用当前 turn 的
 	//               client session
-	//   memory      记忆整理：独立 root turn，后台并发发起，却沿用会话的
-	//               thread_id，与用户 turn 同键时互相切断在飞轮次
+	//   memory      记忆整理：多个独立任务可并发沿用同一 thread_id，
+	//               只能在各自的 WS 连接内续链
 	// 前三种与用户 turn 是同一条连接或同一段顺序动作，必须同道；
 	// 未声明 request_kind 的请求（旧版 codex、只带 thread-id 头）视同 turn，
 	// 键与此前完全一致；明确声明但认不出的取值各自成道，宁可只在同类间
@@ -29,6 +29,7 @@ const (
 	openAIWSRequestKindTurn       = "turn"
 	openAIWSRequestKindPrewarm    = "prewarm"
 	openAIWSRequestKindCompaction = "compaction"
+	openAIWSRequestKindMemory     = "memory"
 )
 
 // resolveOpenAIWSClientThreadID 提取 codex 客户端的线程标识。codex 多智能体会话里
@@ -109,7 +110,7 @@ func openAIWSExecutionSubagent(c *gin.Context, body []byte) string {
 	return strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "client_metadata."+openAISubagentHeader).String()))
 }
 
-// resolveOpenAIWSExecutionLane 派生执行作用域里的“道”，同道才互相抢占、共享会话级状态。
+// resolveOpenAIWSExecutionLane 区分同一线程内的请求类型，能否跨连接共享状态由执行作用域决定。
 // 主道（turn / prewarm / compaction / 未声明）返回空串，其余 request_kind 各自成道，取值
 // 语义见上面的常量注释；没有线程元数据但声明了 x-openai-subagent 的（guardian 评分器）
 // 按子智能体值成道，它们与用户 turn 同键时同样会互相切断在飞轮次。
@@ -144,20 +145,25 @@ func resolveOpenAIWSExecutionScope(c *gin.Context, body []byte, apiKeyID int64) 
 		return "", ""
 	}
 	lane := resolveOpenAIWSExecutionLane(c, body)
+	// Desktop 会同时发起多个同线程的记忆整理任务。保留线程身份，但不给
+	// 它们共享抢占权、turn state 或上游连接。账号和前缀缓存亲和性仍由调度层处理。
+	if lane == "kind="+openAIWSRequestKindMemory {
+		return "", threadID
+	}
 	scope, _ = deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, "thread", threadID, lane))
 	return scope, threadID
 }
 
-// 单次 Forward 没有常驻客户端连接，保留已有的会话级续链键。它不参与 WS 抢占，
-// 只有显式线程才与原生 WS 共享状态。必须在账号身份改写前调用。
+// 单次 Forward 不参与 WS 抢占，保留原有的线程或会话续链键。必须在账号身份改写前调用。
 func resolveOpenAIWSOneShotStateScope(c *gin.Context, body []byte, apiKeyID int64) string {
-	if scope, _ := resolveOpenAIWSExecutionScope(c, body, apiKeyID); scope != "" {
-		return scope
+	identity, value := "thread", resolveOpenAIWSClientThreadID(c, body)
+	if value == "" {
+		identity, value = "session", explicitOpenAIRequestSessionID(c, body)
 	}
-	if sessionID := explicitOpenAIRequestSessionID(c, body); sessionID != "" {
-		lane := resolveOpenAIWSExecutionLane(c, body)
-		scope, _ := deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, "session", sessionID, lane))
-		return scope
+	if value == "" {
+		return ""
 	}
-	return ""
+	lane := resolveOpenAIWSExecutionLane(c, body)
+	scope, _ := deriveOpenAISessionHashes(openAIWSExecutionScopeSeed(apiKeyID, identity, value, lane))
+	return scope
 }

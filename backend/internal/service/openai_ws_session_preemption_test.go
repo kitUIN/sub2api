@@ -483,13 +483,14 @@ func TestOpenAIWSIngressSessionPreemptionKeepsDetachedRequestsApart(t *testing.T
 	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(turnCtx)), "prewarm shares the turn lane and replaces the stale turn connection")
 	require.NoError(t, memoryCtx.Err(), "turn lane reconnect must leave memory consolidation alone")
 
-	_, memoryRetryCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
+	parallelCtx, parallelCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(
 		context.Background(), newOpenAIWSPreemptCodexKindContext(11, "thread-a", "memory"), account, memoryMessage,
 	)
 	require.True(t, armed)
-	defer memoryRetryCleanup()
-	require.True(t, IsOpenAIWSSessionPreemptedError(context.Cause(memoryCtx)), "memory reconnect replaces the stale memory connection")
-	require.NoError(t, prewarmCtx.Err(), "memory reconnect must leave the turn lane alone")
+	defer parallelCleanup()
+	require.NoError(t, memoryCtx.Err(), "parallel memory tasks can share a thread and identical input")
+	require.NoError(t, parallelCtx.Err())
+	require.NoError(t, prewarmCtx.Err(), "memory must leave the turn lane alone")
 
 	scorer := newOpenAIWSPreemptCodexContext(11, "")
 	scorer.Request.Header.Set(openAIWSThreadIDHeader, "thread-a")
@@ -499,6 +500,28 @@ func TestOpenAIWSIngressSessionPreemptionKeepsDetachedRequestsApart(t *testing.T
 	defer scorerCleanup()
 	require.NoError(t, prewarmCtx.Err(), "guardian scorer without thread metadata must not preempt the user turn")
 	require.NoError(t, scorerCtx.Err())
+}
+
+func TestOpenAIWSIngressMemoryKeepsConnectionLocalStateAcrossFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cache := &openAIWSSessionPreemptCacheStub{}
+	svc := &OpenAIGatewayService{cache: cache}
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	c := newOpenAIWSPreemptCodexContext(11, "")
+	c.Request.Header.Set(openAIWSThreadIDHeader, "thread-a")
+	first := []byte(`{"type":"response.create","client_metadata":{"x-codex-turn-metadata":"{\"thread_id\":\"thread-a\",\"request_kind\":\"memory\"}"}}`)
+	ctx, cleanup, armed := svc.BeginOpenAIWSIngressSessionPreemption(context.Background(), c, account, first)
+	defer cleanup()
+	require.True(t, armed)
+	require.Empty(t, openAIWSIngressOwner(ctx).scope)
+
+	// A continuation may have only the handshake thread-id and no request_kind.
+	next, finish, armed := svc.BeginOpenAIWSIngressSessionPreemption(ctx, c, account, []byte(`{"type":"response.create","input":"next"}`))
+	defer finish()
+	require.True(t, armed)
+	require.Same(t, openAIWSIngressOwner(ctx), openAIWSIngressOwner(next))
+	require.Empty(t, svc.openaiWSSessionPreemptions.active)
+	require.Empty(t, cache.owners)
 }
 
 func TestOpenAIWSIngressSessionPreemptionSkipsContentOnlyIdentity(t *testing.T) {

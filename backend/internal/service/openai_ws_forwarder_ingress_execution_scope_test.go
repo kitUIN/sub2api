@@ -164,24 +164,25 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_StateBoundToExec
 // response.created until B finishes, including a tool-result continuation.
 func TestOpenAIWSIngressParallelExecutions(t *testing.T) {
 	for _, tc := range []struct {
-		name, session, threadA, threadB, kindB string
-		preempt                                bool
+		name, session, threadA, threadB, kindA, kindB string
+		preempt                                       bool
 	}{
-		{"cache only", "", "", "", "", false},
-		{"shared session", "root", "", "", "", false},
-		{"side question", "root", "", "", "btw", false},
-		{"background", "root", "", "", "memory", false},
-		{"different threads", "root", "thread-a", "thread-b", "", false},
-		{"different lanes", "root", "thread-a", "thread-a", "memory", false},
-		{"same thread reconnect", "root", "thread-a", "thread-a", "turn", true},
+		{"cache only", "", "", "", "", "", false},
+		{"shared session", "root", "", "", "", "", false},
+		{"side question", "root", "", "", "", "btw", false},
+		{"background", "root", "", "", "", "memory", false},
+		{"different threads", "root", "thread-a", "thread-b", "", "", false},
+		{"different lanes", "root", "thread-a", "thread-a", "", "memory", false},
+		{"parallel memory", "root", "thread-a", "thread-a", "memory", "memory", false},
+		{"same thread reconnect", "root", "thread-a", "thread-a", "", "turn", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runOpenAIWSExecutionPair(t, tc.session, tc.threadA, tc.threadB, tc.kindB, tc.preempt)
+			runOpenAIWSExecutionPair(t, tc.session, tc.threadA, tc.threadB, tc.kindA, tc.kindB, tc.preempt)
 		})
 	}
 }
 
-func runOpenAIWSExecutionPair(t *testing.T, session, threadA, threadB, kindB string, preempt bool) {
+func runOpenAIWSExecutionPair(t *testing.T, session, threadA, threadB, kindA, kindB string, preempt bool) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	cfg := newOpenAIWSExecutionScopeTestConfig()
@@ -351,7 +352,7 @@ func runOpenAIWSExecutionPair(t *testing.T, session, threadA, threadB, kindB str
 		require.Contains(t, string(payload), fmt.Sprintf("result-%d", n))
 		require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
 	}
-	a, aReq := start(1, threadA, "")
+	a, aReq := start(1, threadA, kindA)
 	b, bReq := start(2, threadB, kindB)
 	require.Equal(t, aReq.header.Get("session_id"), bReq.header.Get("session_id"))
 	cacheKey := gjson.GetBytes(aReq.payload, "prompt_cache_key").String()
