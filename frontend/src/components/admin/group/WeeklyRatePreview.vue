@@ -1,5 +1,6 @@
 <template>
   <section class="card min-w-0 space-y-4 p-4 text-sm tabular-nums sm:p-5">
+    <slot />
     <header class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
         <h2 class="font-semibold">{{ t(k + 'preview') }}</h2>
@@ -116,6 +117,9 @@
     </p>
     <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'previewHint') }}</p>
   </section>
+  <WeeklyRateRules class="col-span-full" :embedded="embedded" :config="config" :weekend="weekend"
+    :point="point" :hours="hours" :used="used" :fallback="fallback"
+    :price-formula="rate == null ? '' : `${usd(basePrice)} × ${rate} ≈ ${usd(rate * basePrice)}`" />
 </template>
 
 <script setup lang="ts">
@@ -124,12 +128,14 @@ import { useI18n } from 'vue-i18n'
 import type { WeeklyRateConfig, WeeklyRateQuote } from '@/types'
 import { beijingTime, hour, parseBeijing, previewScenario, week, weeklyConfig, weeklyPlan } from './weeklyRate'
 import WeeklyRateChart from './WeeklyRateChart.vue'
+import WeeklyRateRules from './WeeklyRateRules.vue'
 
 const props = defineProps<{
   config: WeeklyRateConfig
   weekend: boolean
   fallback: number
   quote?: WeeklyRateQuote
+  embedded?: boolean
 }>()
 const { t } = useI18n()
 const k = 'admin.groups.weeklyRate.'
@@ -221,10 +227,7 @@ const comparison = computed(() => {
       const actual = 1 - v / 100
       const delta = Math.min(planned, Math.max(early, actual)) - actual
       const raw = Math.min(2, Math.max(0.001, 1 + 2 * delta))
-      const c = props.config
-      if (raw <= 1 || hours.value >= c.fade_hours) return raw
-      return hours.value <= c.early_finish_hours ? 1 :
-        1 + (raw - 1) * (hours.value - c.early_finish_hours) / (c.fade_hours - c.early_finish_hours)
+      return raw > 1 ? 1 + (raw - 1) * point.value.share : raw
     }
   }
   const config = weeklyConfig()
@@ -238,8 +241,9 @@ const comparison = computed(() => {
 const comparisonRate = computed(() => comparison.value?.(used.value))
 const priceTicks = Array.from({ length: 6 }, (_, i) => ({ at: i / 5, label: i * 20 + '%' }))
 const priceLines = computed(() => {
-  const { planned, early, rate } = point.value
+  const { planned, early, cappedFrom, rate } = point.value
   const samples = new Set(Array.from({ length: 400 }, (_, i) => i / 4))
+  if (cappedFrom != null && cappedFrom < 1) samples.add(cappedFrom * 100)
   for (const v of [(1 - planned) * 100, (1 - early) * 100, 99.9, 99.99, 99.999, 99.99999]) {
     if (v < 100) samples.add(v)
   }

@@ -10,13 +10,13 @@
           <span v-else> · {{ t(k + 'standby') }}</span>
         </p>
       </div>
-      <div class="flex gap-2">
+      <div v-if="!embedded" class="flex gap-2">
         <button type="button" class="btn btn-secondary btn-sm" :disabled="saving" @click="emit('cancel')">
           {{ t('common.cancel') }}
         </button>
         <button type="button" class="btn btn-primary btn-sm" :disabled="saving || !valid"
           data-testid="apply-weekly-rate" @click="apply">
-          {{ saving ? t('common.saving') : embedded ? t(k + 'apply') : t('common.save') }}
+          {{ saving ? t('common.saving') : t('common.save') }}
         </button>
       </div>
     </div>
@@ -25,8 +25,7 @@
         <div class="space-y-3 py-4">
           <label class="flex cursor-pointer items-center justify-between gap-2 font-semibold">
             {{ t(k + 'enable') }}
-            <input v-model="enabled" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600"
-              data-testid="editor-enabled" />
+            <Toggle v-model="enabled" data-testid="editor-enabled" :aria-label="t(k + 'enable')" />
           </label>
           <p v-if="!enabled" class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'offHint') }}</p>
           <p v-else-if="group?.weekly_rate && group.weekly_rate.status !== 'active'"
@@ -50,10 +49,11 @@
             <button v-if="section.title === 'limits'" type="button" data-testid="defaults"
               class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
               @click="config = weeklyConfig()">{{ t(k + 'defaults') }}</button>
-            <label v-if="section.title === 'allocation'" class="flex cursor-pointer items-center gap-1.5 text-xs font-medium">
-              <input :checked="enabled && weekend" type="checkbox" @change="weekend = !weekend" class="rounded border-gray-300 text-primary-600"
-                data-testid="editor-weekend" :disabled="!enabled" />
+            <label v-if="section.title === 'allocation'" class="flex items-center gap-2 text-xs font-medium"
+              :class="enabled ? 'cursor-pointer' : 'cursor-not-allowed text-gray-400'">
               {{ t(k + 'weekend') }}
+              <Toggle :model-value="enabled && weekend" :disabled="!enabled" @update:model-value="weekend = $event"
+                class="disabled:cursor-not-allowed disabled:opacity-50" data-testid="editor-weekend" :aria-label="t(k + 'weekend')" />
             </label>
           </div>
           <div class="grid grid-cols-2 gap-x-3 gap-y-2.5">
@@ -82,11 +82,10 @@
           </p>
         </div>
       </fieldset>
-      <div class="min-w-0">
-        <p v-if="!valid" role="alert" class="mb-2 text-xs text-red-500">{{ t(k + 'lastValid') }}</p>
-        <WeeklyRatePreview :key="group?.weekly_rate?.quoted_at" :config="previewConfig" :weekend="weekend && enabled"
-          :fallback="validFallback ? fallback : initial.rate_multiplier" :quote="group?.weekly_rate" />
-      </div>
+      <WeeklyRatePreview :key="group?.weekly_rate?.quoted_at" :config="previewConfig" :weekend="weekend && enabled"
+        :fallback="validFallback ? fallback : initial.rate_multiplier" :quote="group?.weekly_rate" :embedded="embedded">
+        <p v-if="!valid" role="alert" class="text-xs text-red-500">{{ t(k + 'lastValid') }}</p>
+      </WeeklyRatePreview>
     </div>
   </div>
 </template>
@@ -96,6 +95,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AdminGroup, WeeklyRateConfig } from '@/types'
 import { fieldRanges, validField, weeklyConfig, sameWeeklyConfig, type WeeklySettings } from './weeklyRate'
+import Toggle from '@/components/common/Toggle.vue'
 import WeeklyRatePreview from './WeeklyRatePreview.vue'
 
 const props = defineProps<{
@@ -141,6 +141,7 @@ function apply() {
     rate_multiplier: fallback.value
   })
 }
+defineExpose({ valid, apply })
 </script>
 
 <style scoped>

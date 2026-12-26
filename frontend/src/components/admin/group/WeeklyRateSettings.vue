@@ -1,13 +1,8 @@
 <template>
   <section class="rounded-xl border border-gray-200 p-4 dark:border-dark-600">
-    <label class="flex cursor-pointer items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
-      <input
-        v-model="enabled"
-        type="checkbox"
-        class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-        data-testid="weekly-rate-enabled"
-      />
+    <label class="flex cursor-pointer items-center justify-between gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
       {{ t('admin.groups.weeklyRate.enable') }}
+      <Toggle v-model="enabled" data-testid="weekly-rate-enabled" :aria-label="t('admin.groups.weeklyRate.enable')" />
     </label>
     <p class="input-hint">{{ t('admin.groups.weeklyRate.hint') }}</p>
     <button type="button" class="btn btn-secondary btn-sm mt-3" data-testid="open-weekly-editor" @click="open = true">
@@ -15,8 +10,17 @@
     </button>
     <BaseDialog v-if="open" :show="true" :title="t('admin.groups.weeklyRate.open')" width="extra-wide"
       :z-index="60" @close="open = false">
-      <WeeklyRateEditor embedded :initial="{ weekly_rate_mode: mode, weekly_rate_config: config, rate_multiplier: fallback }"
-        :group="group" @cancel="open = false" @apply="apply" />
+      <WeeklyRateEditor ref="editor" embedded :initial="{ weekly_rate_mode: mode, weekly_rate_config: config, rate_multiplier: fallback }"
+        :group="group" @apply="apply" />
+      <template #footer>
+        <button type="button" class="btn btn-secondary btn-sm" data-testid="cancel-weekly-rate" @click="open = false">
+          {{ t('common.cancel') }}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" data-testid="apply-weekly-rate"
+          :disabled="!editor?.valid" @click="editor?.apply()">
+          {{ t('admin.groups.weeklyRate.apply') }}
+        </button>
+      </template>
     </BaseDialog>
     <div v-if="enabled" class="mt-3 space-y-3">
       <div v-if="quote?.status === 'active'" class="rounded-lg bg-teal-50 p-3 dark:bg-teal-900/20">
@@ -45,14 +49,9 @@
       </p>
       <p v-else class="input-hint">{{ t('admin.groups.weeklyRate.pending') }}</p>
       <div>
-        <label class="flex cursor-pointer items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-          <input
-            v-model="weekend"
-            type="checkbox"
-            class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-            data-testid="weekly-rate-weekend"
-          />
+        <label class="flex cursor-pointer items-center justify-between gap-2 text-sm text-gray-700 dark:text-gray-300">
           {{ t('admin.groups.weeklyRate.weekend') }}
+          <Toggle v-model="weekend" data-testid="weekly-rate-weekend" :aria-label="t('admin.groups.weeklyRate.weekend')" />
         </label>
         <p class="input-hint">{{ t('admin.groups.weeklyRate.schedule') }}</p>
       </div>
@@ -65,6 +64,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AdminGroup, WeeklyRateConfig, WeeklyRateMode } from '@/types'
+import Toggle from '@/components/common/Toggle.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import WeeklyRateEditor from './WeeklyRateEditor.vue'
@@ -76,6 +76,7 @@ const mode = defineModel<WeeklyRateMode>({ required: true })
 const config = defineModel<WeeklyRateConfig>('config', { required: true })
 const fallback = defineModel<number>('fallback', { required: true })
 const open = ref(false)
+const editor = ref<InstanceType<typeof WeeklyRateEditor>>()
 function apply(settings: WeeklySettings) {
   mode.value = settings.weekly_rate_mode
   config.value = settings.weekly_rate_config

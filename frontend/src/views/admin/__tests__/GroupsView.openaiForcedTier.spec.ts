@@ -253,8 +253,10 @@ describe("GroupsView OpenAI settings", () => {
   it("enables weekend pricing without overwriting the fallback rate", async () => {
     const wrapper = await openEditDialog({ ...sourceGroup, rate_multiplier: 1.7 });
     expect(wrapper.find('[data-testid="weekly-rate-weekend"]').exists()).toBe(false);
-    await wrapper.get('[data-testid="weekly-rate-enabled"]').setValue(true);
-    await wrapper.get('[data-testid="weekly-rate-weekend"]').setValue(true);
+    await wrapper.get('[data-testid="weekly-rate-enabled"]').trigger("click");
+    await wrapper.get('[data-testid="weekly-rate-weekend"]').trigger("click");
+    expect(wrapper.get('[data-testid="weekly-rate-enabled"]').attributes("role")).toBe("switch");
+    expect(wrapper.get('[data-testid="weekly-rate-weekend"]').attributes("aria-checked")).toBe("true");
     expect(await submit(wrapper)).toMatchObject({
       weekly_rate_mode: "weekend",
       rate_multiplier: 1.7,
@@ -269,8 +271,11 @@ describe("GroupsView OpenAI settings", () => {
     });
     const open = () => wrapper.get('[data-testid="open-weekly-editor"]').trigger("click");
     await open();
+    expect(wrapper.get('[data-testid="weekly-rate-rules"]').attributes("open")).toBeUndefined();
+    await wrapper.get('[data-testid="max_multiplier"]').setValue(3);
+    expect(wrapper.get('[data-testid="apply-weekly-rate"]').attributes("disabled")).toBeDefined();
     await wrapper.get('[data-testid="night_percent"]').setValue(17);
-    await wrapper.get(".weekly-editor .btn-secondary").trigger("click");
+    await wrapper.get('[data-testid="cancel-weekly-rate"]').trigger("click");
     expect(wrapper.text()).toContain("0.8123×");
     await open();
     expect((wrapper.get('[data-testid="night_percent"]').element as HTMLInputElement).value).toBe("25");
@@ -302,10 +307,10 @@ describe("GroupsView OpenAI settings", () => {
     expect(form.text()).toContain("53.20%");
     expect(form.text()).toContain("11:30");
     expect(form.text()).toContain("$0.008123");
-    await form.get('[data-testid="weekly-rate-weekend"]').setValue(false);
+    await form.get('[data-testid="weekly-rate-weekend"]').trigger("click");
     expect(form.text()).not.toContain("0.8123×");
     expect(form.text()).toContain("$0.017");
-    await form.get('[data-testid="weekly-rate-enabled"]').setValue(false);
+    await form.get('[data-testid="weekly-rate-enabled"]').trigger("click");
     expect(await submit(wrapper)).toMatchObject({
       weekly_rate_mode: "",
       rate_multiplier: 1.7,

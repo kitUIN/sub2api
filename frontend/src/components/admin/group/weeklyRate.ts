@@ -102,22 +102,31 @@ export function weeklyPlan(reset: number, weekend: boolean, c: WeeklyRateConfig)
     const planned = remaining(hoursLeft)
     const early = Math.max(0, (planned - tail) / (1 - tail))
     const buffer = Math.min(c.buffer_percent / 100, planned)
-    function rate(used: number) {
+    const share = hoursLeft <= c.early_finish_hours ? 0 : hoursLeft >= c.fade_hours ? 1 :
+      (hoursLeft - c.early_finish_hours) / (c.fade_hours - c.early_finish_hours)
+    const taper = (v: number) => v > 1 && share < 1 ? 1 + (v - 1) * share : v
+    const round = (v: number) => Math.round(v * 10000) / 10000
+
+    function breakdown(used: number) {
       // The server falls back at exhaustion or reset. Keep that separate from
       // the continuous curve for valid snapshots just before the boundary.
       if (used >= 100 || hoursLeft <= 0) return null
       const actual = (100 - used) / 100
       const reference = Math.min(planned, Math.max(early, actual))
       const raw = ((reference + buffer) / (actual + buffer)) ** c.sensitivity
-      let result = Math.min(c.max_multiplier, Math.max(c.min_multiplier, raw))
-      if (result > 1 && hoursLeft < c.fade_hours) {
-        const share = hoursLeft <= c.early_finish_hours ? 0 :
-          (hoursLeft - c.early_finish_hours) / (c.fade_hours - c.early_finish_hours)
-        result = 1 + (result - 1) * share
-      }
-      return Math.round(result * 10000) / 10000
+      const limited = Math.min(c.max_multiplier, Math.max(c.min_multiplier, raw))
+      return { actual, reference, limited, multiplier: round(taper(limited)) }
     }
-    return { planned, early, rate }
+    const rate = (used: number) => breakdown(used)?.multiplier ?? null
+
+    // Solve the fast-use branch for the configured ceiling. A large buffer
+    // may keep the whole curve below the ceiling even at near-zero quota.
+    const capRemaining = (early + buffer) / c.max_multiplier ** (1 / c.sensitivity) - buffer
+    const ceiling = round(taper(c.max_multiplier))
+    const cappedFrom = ceiling > 1 && capRemaining > 0 ? 1 - capRemaining : null
+    return { planned, early, tail, buffer, share, ceiling, cappedFrom, breakdown, rate }
   }
   return { segments, at, weekday: 100 / days, weekend: 100 * w / days }
 }
+
+export type WeeklyPoint = ReturnType<ReturnType<typeof weeklyPlan>['at']>
