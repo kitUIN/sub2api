@@ -5,6 +5,7 @@ import { nextTick } from 'vue'
 import type { ApiKey } from '@/types'
 import { keysAPI } from '@/api'
 import KeysView from '../KeysView.vue'
+import { weeklyConfig } from '@/components/common/weeklyRate/weeklyRate'
 
 const {
   listKeys,
@@ -173,6 +174,7 @@ const DataTableStub = {
           <slot name="cell-id" :value="row.id" :row="row" />
         </div>
         <slot name="cell-name" :value="row.name" :row="row" />
+        <slot name="cell-group" :row="row" />
         <slot name="cell-actions" :row="row" />
         <div data-test="current-concurrency">
           <slot name="cell-current_concurrency" :value="row.current_concurrency" :row="row" />
@@ -298,6 +300,31 @@ describe('user KeysView column settings', () => {
     getAvailableGroups.mockResolvedValue([])
     getUserGroupRates.mockResolvedValue({})
     isCurrentStep.mockReturnValue(false)
+  })
+
+  it('offers the dynamic rate guide even with no keys or available groups', async () => {
+    listKeys.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="weekly-rate-info"]').trigger('click')
+    expect(wrapper.find('[data-testid="weekly-rate-rules"]').exists()).toBe(true)
+    expect(wrapper.get('[role="dialog"]').text()).toContain('common.weeklyRate.general')
+    wrapper.unmount()
+  })
+
+  it('opens the matching policy outside the key group selector without changing the key', async () => {
+    const group = { id: 2, platform: 'openai', name: 'Pro', rate_multiplier: 1.2,
+      weekly_rate_policy: { weekend: true, config: { ...weeklyConfig(), max_multiplier: 1.6 } } }
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 2, group }], total: 1, page: 1, page_size: 20, pages: 1
+    })
+    const wrapper = await mountView()
+    const buttons = wrapper.findAll('[data-testid="weekly-rate-info"]')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[1].element.parentElement?.closest('button')).toBeNull()
+    await buttons[1].trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('0.001–1.6×')
+    expect(updateKey).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it.each([

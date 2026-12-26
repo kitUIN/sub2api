@@ -103,6 +103,7 @@
                     :user-rate-multiplier="userGroupRates[g.id] ?? null"
                     always-show-rate
                   />
+                  <WeeklyRateInfo :policy="g.weekly_rate_policy" :name="g.name" />
                   <span
                     v-if="hasPeakRate(g)"
                     class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -137,6 +138,7 @@
                     :user-rate-multiplier="userGroupRates[g.id] ?? null"
                     always-show-rate
                   />
+                  <WeeklyRateInfo :policy="g.weekly_rate_policy" :name="g.name" />
                   <span
                     v-if="hasPeakRate(g)"
                     class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -242,6 +244,7 @@
                         :user-rate-multiplier="userGroupRates[g.id] ?? null"
                         always-show-rate
                       />
+                      <WeeklyRateInfo :policy="g.weekly_rate_policy" :name="g.name" />
                       <span
                         v-if="hasPeakRate(g)"
                         class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -277,6 +280,7 @@
                         :user-rate-multiplier="userGroupRates[g.id] ?? null"
                         always-show-rate
                       />
+                      <WeeklyRateInfo :policy="g.weekly_rate_policy" :name="g.name" />
                       <span
                         v-if="hasPeakRate(g)"
                         class="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -320,6 +324,7 @@
 </template>
 
 <script setup lang="ts">
+import WeeklyRateInfo from '@/components/common/weeklyRate/WeeklyRateInfo.vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'

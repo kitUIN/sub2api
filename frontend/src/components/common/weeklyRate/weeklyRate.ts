@@ -30,6 +30,11 @@ export function sameWeeklyConfig(a: WeeklyRateConfig, b?: WeeklyRateConfig) {
   return (Object.keys(fieldRanges) as (keyof WeeklyRateConfig)[]).every(key => a[key] === other[key])
 }
 
+export function validFixedRate(value: number) {
+  return Number.isFinite(value) && value >= 0.001 && value <= 999999.9999 &&
+    Math.round(value * 10000) / 10000 === value
+}
+
 export function validField(key: keyof WeeklyRateConfig, value: number) {
   const [min, max, unit] = fieldRanges[key]
   return Number.isFinite(value) && value >= min && value <= max &&
@@ -70,12 +75,17 @@ export interface QuotaSegment {
   weight: number
 }
 
+export function dailyAllocation(weekend: boolean, config: WeeklyRateConfig) {
+  const w = weekend ? config.weekend_percent / 100 : 1
+  const days = 5 + 2 * w
+  return { w, days, weekday: 100 / days, weekend: 100 * w / days }
+}
+
 // Mirror backend/internal/service/group_weekly_rate.go. Break only at Beijing
 // midnight and weekday 08:00 so partial days and the actual elbows are exact.
 export function weeklyPlan(reset: number, weekend: boolean, c: WeeklyRateConfig) {
-  const w = weekend ? c.weekend_percent / 100 : 1
+  const { w, days, weekday, weekend: weekendShare } = dailyAllocation(weekend, c)
   const n = c.night_percent / 100
-  const days = 5 + 2 * w
   const segments: QuotaSegment[] = []
   const start = reset - week * hour
   for (let t = start; t < reset;) {
@@ -126,7 +136,7 @@ export function weeklyPlan(reset: number, weekend: boolean, c: WeeklyRateConfig)
     const cappedFrom = ceiling > 1 && capRemaining > 0 ? 1 - capRemaining : null
     return { planned, early, tail, buffer, share, ceiling, cappedFrom, breakdown, rate }
   }
-  return { segments, at, weekday: 100 / days, weekend: 100 * w / days }
+  return { segments, at, weekday, weekend: weekendShare }
 }
 
 export type WeeklyPoint = ReturnType<ReturnType<typeof weeklyPlan>['at']>

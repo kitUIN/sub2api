@@ -22,6 +22,7 @@
               :options="statusFilterOptions"
               @update:model-value="onStatusFilterChange"
             />
+            <WeeklyRateInfo general />
           </div>
           <EndpointPopover
             v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
@@ -155,7 +156,7 @@
           </template>
 
           <template #cell-group="{ row }">
-            <div class="group/dropdown relative">
+            <div class="group/dropdown relative flex flex-wrap items-center gap-2">
               <button
                 :ref="(el) => setGroupButtonRef(row.id, el)"
                 @click="openGroupSelector(row)"
@@ -192,6 +193,7 @@
                   />
                 </svg>
               </button>
+              <WeeklyRateInfo :policy="row.group?.weekly_rate_policy" :name="row.group?.name" />
             </div>
           </template>
 
@@ -545,7 +547,10 @@
         </fieldset>
 
         <div>
-          <label class="input-label" for="key-form-group">{{ t('keys.groupLabel') }}</label>
+          <div class="mb-1 flex flex-wrap items-center gap-2">
+            <label class="input-label mb-0" for="key-form-group">{{ t('keys.groupLabel') }}</label>
+            <WeeklyRateInfo :policy="formGroup?.weekly_rate_policy" :name="formGroup?.name" />
+          </div>
           <Select
             :key="showEditModal ? 'edit' : createProvider"
             id="key-form-group"
@@ -1201,6 +1206,7 @@
 </template>
 
 <script setup lang="ts">
+import WeeklyRateInfo from '@/components/common/weeklyRate/WeeklyRateInfo.vue'
 	import { ref, reactive, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from 'vue'
 	import { useI18n } from 'vue-i18n'
 	import { useAppStore } from '@/stores/app'
@@ -1558,6 +1564,7 @@ const createProviderOptions = computed(() => KEY_GROUP_PROVIDERS.map((value) => 
   count: groups.value.filter((group) => getKeyGroupProvider(group.platform) === value).length
 })))
 
+const formGroup = computed(() => groups.value.find(group => group.id === formData.value.group_id))
 const formGroupOptions = computed(() => showEditModal.value
   ? groupOptions.value
   : groupOptions.value.filter((group) => getKeyGroupProvider(group.platform) === createProvider.value)

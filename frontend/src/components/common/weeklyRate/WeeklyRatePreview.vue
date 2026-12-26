@@ -1,5 +1,15 @@
 <template>
-  <section class="card min-w-0 space-y-4 p-4 text-sm tabular-nums sm:p-5">
+  <div v-if="publicExample" class="flex flex-wrap items-center justify-between gap-2 text-xs">
+    <span class="text-gray-600 dark:text-gray-300">
+      {{ t('common.weeklyRate.example', { reset: beijingTime(reset).slice(0, 16).replace('T', ' ') }) }}
+    </span>
+    <button type="button" class="btn btn-secondary btn-sm" data-testid="weekly-example-toggle"
+      :aria-expanded="showCharts" @click="showCharts = !showCharts">
+      <Icon name="chart" size="sm" />
+      {{ t(showCharts ? 'common.weeklyRate.hideCharts' : 'common.weeklyRate.charts') }}
+    </button>
+  </div>
+  <section v-if="showCharts" class="card min-w-0 space-y-4 p-4 text-sm tabular-nums sm:p-5">
     <slot />
     <header class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
@@ -15,7 +25,7 @@
     </header>
     <div class="flex flex-wrap items-end gap-3">
       <label class="min-w-0 flex-[2_1_13rem]">
-        <span class="mb-1 block text-xs">{{ t(k + 'resets') }}</span>
+        <span class="mb-1 block text-xs">{{ t(publicExample ? 'common.weeklyRate.exampleReset' : k + 'resets') }}</span>
         <input type="datetime-local" step="1" :value="beijingTime(reset)" class="input min-w-0 px-2 py-1.5"
           data-testid="scenario-reset" @change="changeReset" />
       </label>
@@ -79,7 +89,7 @@
         <span class="font-medium text-violet-600 dark:text-violet-400">
           <i class="inline-block w-4 align-middle border-t-2 border-current"></i> {{ t(k + 'draft') }} {{ rate == null ? '—' : formatRate(rate) }}
         </span>
-        <label class="flex max-w-full items-center gap-1 text-gray-600 dark:text-gray-300">
+        <label v-if="!publicExample" class="flex max-w-full items-center gap-1 text-gray-600 dark:text-gray-300">
           <i class="inline-block w-4 shrink-0 border-t-2 border-dashed border-current"></i>
           <select v-model="compare" class="min-w-0 rounded-md border-gray-200 bg-transparent py-0.5 pl-1 pr-7 text-xs dark:border-dark-600 dark:bg-dark-800"
             :aria-label="t(k + 'compare')" data-testid="compare-rate">
@@ -113,7 +123,8 @@
       </div>
     </div>
     <p v-if="rate == null" class="text-xs text-amber-700 dark:text-amber-400">
-      {{ t(k + 'exhausted') }} {{ t(k + 'standby') }} · {{ fallback }}×
+      <template v-if="publicExample">{{ t('common.weeklyRate.empty') }}</template>
+      <template v-else>{{ t(k + 'exhausted') }} {{ t(k + 'standby') }} · {{ fallback }}×</template>
     </p>
     <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'previewHint') }}</p>
   </section>
@@ -127,25 +138,30 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { WeeklyRateConfig, WeeklyRateQuote } from '@/types'
 import { beijingTime, hour, parseBeijing, previewScenario, week, weeklyConfig, weeklyPlan } from './weeklyRate'
+import Icon from '@/components/icons/Icon.vue'
 import WeeklyRateChart from './WeeklyRateChart.vue'
 import WeeklyRateRules from './WeeklyRateRules.vue'
 
 const props = defineProps<{
   config: WeeklyRateConfig
   weekend: boolean
-  fallback: number
+  fallback?: number
+  publicExample?: boolean
   quote?: WeeklyRateQuote
   embedded?: boolean
 }>()
 const { t } = useI18n()
 const k = 'admin.groups.weeklyRate.'
-const source = previewScenario(props.quote)
+const showCharts = ref(!props.publicExample)
+const source = props.publicExample
+  ? { reset: parseBeijing('2026-12-28T11:30'), hours: 73, used: 54, account: false }
+  : previewScenario(props.quote)
 const reset = ref(source.reset)
 const hours = ref(source.hours)
 const used = ref(source.used)
 const basePrice = ref(8)
 const display = ref('rate')
-const compare = ref('legacy')
+const compare = ref(props.publicExample ? 'none' : 'legacy')
 const minutes = computed({
   get: () => Math.max(1, Math.round(hours.value * 60)),
   set: (n: number) => { hours.value = Math.min(week * 60, Math.max(1, n)) / 60 }

@@ -69,6 +69,23 @@ func (g *Group) weeklyRateEnabled() bool {
 		(g.WeeklyRateMode == WeeklyRateStandard || g.WeeklyRateMode == WeeklyRateWeekend)
 }
 
+// WeeklyRatePolicy is the public pricing rule, without an account or live quota snapshot.
+type WeeklyRatePolicy struct {
+	Weekend bool             `json:"weekend"`
+	Config  WeeklyRateConfig `json:"config"`
+}
+
+func (g *Group) PublicWeeklyRatePolicy() *WeeklyRatePolicy {
+	if !g.weeklyRateEnabled() {
+		return nil
+	}
+	c := g.WeeklyRateConfig.Effective()
+	if !validWeeklyRateConfig(c) {
+		return nil
+	}
+	return &WeeklyRatePolicy{Weekend: g.WeeklyRateMode == WeeklyRateWeekend, Config: c}
+}
+
 // DefaultRateMultiplier returns the group's rate before user overrides and peak pricing.
 // A missing or invalid snapshot always leaves the configured static rate intact.
 func (g *Group) DefaultRateMultiplier() float64 {

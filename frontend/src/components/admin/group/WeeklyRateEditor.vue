@@ -25,7 +25,8 @@
         <div class="space-y-3 py-4">
           <label class="flex cursor-pointer items-center justify-between gap-2 font-semibold">
             {{ t(k + 'enable') }}
-            <Toggle v-model="enabled" data-testid="editor-enabled" :aria-label="t(k + 'enable')" />
+            <Toggle v-model="enabled" :disabled="!enabled && !validFallback" class="disabled:opacity-50"
+              data-testid="editor-enabled" :aria-label="t(k + 'enable')" />
           </label>
           <p v-if="!enabled" class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'offHint') }}</p>
           <p v-else-if="group?.weekly_rate && group.weekly_rate.status !== 'active'"
@@ -37,11 +38,12 @@
             {{ t(k + 'fallback') }}
             <span class="relative w-28">
               <input v-model.number="fallback" type="number" min="0.001" max="999999.9999" step="0.0001"
-                class="input py-1.5 pl-3 pr-8 tabular-nums" :class="{ 'input-error': !validFallback }" data-testid="fallback" />
+                :disabled="enabled" class="input py-1.5 pl-3 pr-8 tabular-nums disabled:text-gray-400" :class="{ 'input-error': !validFallback }" data-testid="fallback" />
               <span class="input-unit">×</span>
             </span>
           </label>
           <p v-if="!validFallback" class="input-error-text" role="alert">{{ t(k + 'invalidFallback') }}</p>
+          <p v-else-if="enabled" class="input-hint">{{ t(k + 'fixedLocked') }}</p>
         </div>
         <div v-for="section in sections" :key="section.title" class="space-y-2.5 py-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -52,7 +54,7 @@
             <label v-if="section.title === 'allocation'" class="flex items-center gap-2 text-xs font-medium"
               :class="enabled ? 'cursor-pointer' : 'cursor-not-allowed text-gray-400'">
               {{ t(k + 'weekend') }}
-              <Toggle :model-value="enabled && weekend" :disabled="!enabled" @update:model-value="weekend = $event"
+              <Toggle v-model="weekend" :disabled="!enabled"
                 class="disabled:cursor-not-allowed disabled:opacity-50" data-testid="editor-weekend" :aria-label="t(k + 'weekend')" />
             </label>
           </div>
@@ -78,11 +80,11 @@
           </p>
           <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + section.title + 'Hint') }}</p>
           <p v-if="section.title === 'allocation' && validConfig" class="text-xs font-medium text-teal-700 dark:text-teal-400">
-            {{ t(k + 'daily', { weekday: (100 / days).toFixed(2), weekend: (100 * weight / days).toFixed(2) }) }}
+            {{ t(k + 'daily', { weekday: allocation.weekday.toFixed(2), weekend: allocation.weekend.toFixed(2) }) }}
           </p>
         </div>
       </fieldset>
-      <WeeklyRatePreview :key="group?.weekly_rate?.quoted_at" :config="previewConfig" :weekend="weekend && enabled"
+      <WeeklyRatePreview :key="group?.weekly_rate?.quoted_at" :config="previewConfig" :weekend="weekend"
         :fallback="validFallback ? fallback : initial.rate_multiplier" :quote="group?.weekly_rate" :embedded="embedded">
         <p v-if="!valid" role="alert" class="text-xs text-red-500">{{ t(k + 'lastValid') }}</p>
       </WeeklyRatePreview>
@@ -94,16 +96,17 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AdminGroup, WeeklyRateConfig } from '@/types'
-import { fieldRanges, validField, weeklyConfig, sameWeeklyConfig, type WeeklySettings } from './weeklyRate'
+import { dailyAllocation, fieldRanges, validField, validFixedRate, weeklyConfig, sameWeeklyConfig, type WeeklySettings } from '@/components/common/weeklyRate/weeklyRate'
 import Toggle from '@/components/common/Toggle.vue'
-import WeeklyRatePreview from './WeeklyRatePreview.vue'
+import WeeklyRatePreview from '@/components/common/weeklyRate/WeeklyRatePreview.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   initial: WeeklySettings
   group?: AdminGroup
   saving?: boolean
   embedded?: boolean
-}>()
+  preferWeekend?: boolean
+}>(), { preferWeekend: true })
 const emit = defineEmits<{ apply: [settings: WeeklySettings]; cancel: []; dirty: [value: boolean] }>()
 const { t } = useI18n()
 const k = 'admin.groups.weeklyRate.'
@@ -113,15 +116,13 @@ const sections = [
   { title: 'timing', fields: ['early_finish_hours', 'fade_hours'] }
 ] as const
 const enabled = ref(!!props.initial.weekly_rate_mode)
-const weekend = ref(props.initial.weekly_rate_mode === 'weekend')
+const weekend = ref(props.initial.weekly_rate_mode ? props.initial.weekly_rate_mode === 'weekend' : props.preferWeekend)
 const mode = computed(() => !enabled.value ? '' : weekend.value ? 'weekend' : 'standard')
 const fallback = ref(props.initial.rate_multiplier)
 const config = ref(weeklyConfig(props.initial.weekly_rate_config))
 const previewConfig = ref(weeklyConfig(config.value))
-const weight = computed(() => enabled.value && weekend.value ? config.value.weekend_percent / 100 : 1)
-const days = computed(() => 5 + 2 * weight.value)
-const validFallback = computed(() => Number.isFinite(fallback.value) && fallback.value >= 0.001 &&
-  fallback.value <= 999999.9999 && Math.round(fallback.value * 10000) / 10000 === fallback.value)
+const allocation = computed(() => dailyAllocation(weekend.value, config.value))
+const validFallback = computed(() => validFixedRate(fallback.value))
 const validTiming = computed(() => config.value.fade_hours >= config.value.early_finish_hours)
 const validConfig = computed(() => validTiming.value &&
   (Object.keys(fieldRanges) as (keyof WeeklyRateConfig)[]).every(key => validField(key, config.value[key])))

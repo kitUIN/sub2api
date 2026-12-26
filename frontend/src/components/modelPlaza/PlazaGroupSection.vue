@@ -18,6 +18,7 @@
           :peak-rate-multiplier="group.peak_rate_multiplier"
           always-show-rate
         />
+        <WeeklyRateInfo :policy="group.weekly_rate_policy" :name="group.name" />
         <span
           v-if="group.is_exclusive"
           class="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-600 dark:bg-purple-900/20 dark:text-purple-400"
@@ -74,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import WeeklyRateInfo from '@/components/common/weeklyRate/WeeklyRateInfo.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'

@@ -2,16 +2,18 @@
   <section class="rounded-xl border border-gray-200 p-4 dark:border-dark-600">
     <label class="flex cursor-pointer items-center justify-between gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
       {{ t('admin.groups.weeklyRate.enable') }}
-      <Toggle v-model="enabled" data-testid="weekly-rate-enabled" :aria-label="t('admin.groups.weeklyRate.enable')" />
+      <Toggle v-model="enabled" :disabled="!enabled && !validFixedRate(fallback)" class="disabled:opacity-50"
+        data-testid="weekly-rate-enabled" :aria-label="t('admin.groups.weeklyRate.enable')" />
     </label>
     <p class="input-hint">{{ t('admin.groups.weeklyRate.hint') }}</p>
+    <p v-if="!validFixedRate(fallback)" class="input-error-text" role="alert">{{ t('admin.groups.weeklyRate.invalidFallback') }}</p>
     <button type="button" class="btn btn-secondary btn-sm mt-3" data-testid="open-weekly-editor" @click="open = true">
       <Icon name="chart" size="sm" />{{ t('admin.groups.weeklyRate.open') }}
     </button>
     <BaseDialog v-if="open" :show="true" :title="t('admin.groups.weeklyRate.open')" width="extra-wide"
       :z-index="60" @close="open = false">
       <WeeklyRateEditor ref="editor" embedded :initial="{ weekly_rate_mode: mode, weekly_rate_config: config, rate_multiplier: fallback }"
-        :group="group" @apply="apply" />
+        :group="group" :prefer-weekend="preferredMode === 'weekend'" @apply="apply" />
       <template #footer>
         <button type="button" class="btn btn-secondary btn-sm" data-testid="cancel-weekly-rate" @click="open = false">
           {{ t('common.cancel') }}
@@ -48,13 +50,6 @@
         {{ t('admin.groups.weeklyRate.' + quote.status) }}
       </p>
       <p v-else class="input-hint">{{ t('admin.groups.weeklyRate.pending') }}</p>
-      <div>
-        <label class="flex cursor-pointer items-center justify-between gap-2 text-sm text-gray-700 dark:text-gray-300">
-          {{ t('admin.groups.weeklyRate.weekend') }}
-          <Toggle v-model="weekend" data-testid="weekly-rate-weekend" :aria-label="t('admin.groups.weeklyRate.weekend')" />
-        </label>
-        <p class="input-hint">{{ t('admin.groups.weeklyRate.schedule') }}</p>
-      </div>
       <p class="input-hint">{{ t('admin.groups.weeklyRate.policy', { min: config.min_multiplier, max: config.max_multiplier }) }}</p>
     </div>
   </section>
@@ -68,16 +63,18 @@ import Toggle from '@/components/common/Toggle.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import WeeklyRateEditor from './WeeklyRateEditor.vue'
-import { sameWeeklyConfig, type WeeklySettings } from './weeklyRate'
+import { sameWeeklyConfig, validFixedRate, type WeeklySettings } from '@/components/common/weeklyRate/weeklyRate'
 
 const { t, locale } = useI18n()
 const props = defineProps<{ group?: AdminGroup }>()
 const mode = defineModel<WeeklyRateMode>({ required: true })
 const config = defineModel<WeeklyRateConfig>('config', { required: true })
 const fallback = defineModel<number>('fallback', { required: true })
+const preferredMode = ref(mode.value || 'weekend')
 const open = ref(false)
 const editor = ref<InstanceType<typeof WeeklyRateEditor>>()
 function apply(settings: WeeklySettings) {
+  preferredMode.value = settings.weekly_rate_mode || mode.value || preferredMode.value
   mode.value = settings.weekly_rate_mode
   config.value = settings.weekly_rate_config
   fallback.value = settings.rate_multiplier
@@ -85,11 +82,10 @@ function apply(settings: WeeklySettings) {
 }
 const enabled = computed({
   get: () => !!mode.value,
-  set: (on: boolean) => { mode.value = on ? 'standard' : '' }
-})
-const weekend = computed({
-  get: () => mode.value === 'weekend',
-  set: (on: boolean) => { mode.value = on ? 'weekend' : 'standard' }
+  set: (on: boolean) => {
+    if (mode.value) preferredMode.value = mode.value
+    mode.value = on ? preferredMode.value : ''
+  }
 })
 // Only show a quote while it matches the saved policy.
 const quote = computed(() =>

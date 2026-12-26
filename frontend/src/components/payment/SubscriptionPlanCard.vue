@@ -45,9 +45,12 @@
 
       <!-- Group quota info (compact) -->
       <div class="mb-3 grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg bg-gray-50 px-3 py-2 text-xs dark:bg-dark-700/50">
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-1" :class="{ 'col-span-2': plan.weekly_rate_policy }">
           <span class="text-gray-400 dark:text-dark-500">{{ t('payment.planCard.rate') }}</span>
-          <span class="font-medium text-gray-700 dark:text-gray-300">{{ rateDisplay }}</span>
+          <span class="inline-flex items-center gap-1 font-medium text-gray-700 dark:text-gray-300">
+            {{ rateDisplay }}
+            <WeeklyRateInfo :policy="plan.weekly_rate_policy" :name="plan.group_name" />
+          </span>
         </div>
         <div v-if="hasPeakRate" class="col-span-2 flex items-center justify-between gap-2">
           <span class="text-gray-400 dark:text-dark-500">{{ t('payment.planCard.peakRate') }}</span>
@@ -105,6 +108,7 @@
 </template>
 
 <script setup lang="ts">
+import WeeklyRateInfo from '@/components/common/weeklyRate/WeeklyRateInfo.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SubscriptionPlan } from '@/types/payment'

@@ -5,6 +5,7 @@
  */
 
 import { apiClient } from './client'
+import type { WeeklyRatePolicy } from '@/types'
 import type { UserPricingInterval, UserSupportedModelPricing } from './channels'
 
 /** 官方参考价（USD per token，与计费目录同源；字段缺失 = 目录未覆盖）。 */
@@ -64,6 +65,7 @@ export interface ModelPlazaGroup {
   /** 'standard' | 'subscription' */
   subscription_type: string
   rate_multiplier: number
+  weekly_rate_policy?: WeeklyRatePolicy
   /** 登录且管理员为该用户配了专属倍率时返回；生效倍率 = user_rate ?? rate_multiplier。 */
   user_rate_multiplier?: number
   peak_rate_enabled: boolean

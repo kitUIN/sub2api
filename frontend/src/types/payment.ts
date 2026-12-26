@@ -2,6 +2,8 @@
  * Payment System Type Definitions
  */
 
+import type { WeeklyRatePolicy } from './index'
+
 // ==================== Enums / Union Types ====================
 
 export type OrderStatus =
@@ -128,6 +130,7 @@ export interface SubscriptionPlan {
   group_platform?: string
   group_name?: string
   rate_multiplier?: number
+  weekly_rate_policy?: WeeklyRatePolicy
   peak_rate_enabled?: boolean
   peak_start?: string
   peak_end?: string

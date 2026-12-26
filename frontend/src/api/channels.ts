@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from './client'
+import type { WeeklyRatePolicy } from '@/types'
 import type { BillingMode } from '@/constants/channel'
 
 export interface UserAvailableGroup {
@@ -14,6 +15,7 @@ export interface UserAvailableGroup {
   subscription_type: string
   /** 分组默认倍率。用户专属倍率（若有）通过 /groups/rates 获取后在前端 join。 */
   rate_multiplier: number
+  weekly_rate_policy?: WeeklyRatePolicy
   peak_rate_enabled: boolean
   peak_start: string
   peak_end: string

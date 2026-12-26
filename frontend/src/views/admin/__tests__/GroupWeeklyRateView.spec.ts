@@ -3,7 +3,7 @@ import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import GroupWeeklyRateView from '../GroupWeeklyRateView.vue'
-import { weeklyConfig } from '@/components/admin/group/weeklyRate'
+import { weeklyConfig } from '@/components/common/weeklyRate/weeklyRate'
 import overview from '@/i18n/locales/zh/admin/overview'
 import common from '@/i18n/locales/zh/common'
 
@@ -97,7 +97,7 @@ describe('GroupWeeklyRateView', () => {
     await wrapper.get(field('weekend_percent')).setValue('0')
     await wrapper.get(field('editor-enabled')).trigger('click')
     expect(wrapper.get(field('editor-weekend')).attributes('disabled')).toBeDefined()
-    expect(wrapper.get(field('editor-weekend')).attributes('aria-checked')).toBe('false')
+    expect(wrapper.get(field('editor-weekend')).attributes('aria-checked')).toBe('true')
     update.mockRejectedValueOnce(new Error('failed'))
     await save.trigger('click')
     await flushPromises()
@@ -138,6 +138,25 @@ describe('GroupWeeklyRateView', () => {
     expect(rules.text()).not.toMatch(/NaN|Infinity/)
     expect(wrapper.find(field('rule-price')).exists()).toBe(false)
     expect(update).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('previews weekend allocation before first activation and protects the fixed rate', async () => {
+    getById.mockResolvedValueOnce({ ...group, weekly_rate_mode: '', weekly_rate: undefined })
+    const wrapper = await open()
+    const toggle = wrapper.get(field('editor-enabled'))
+    const fixed = wrapper.get(field('fallback'))
+    expect(wrapper.get(field('editor-weekend')).attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).toContain('周末每天 8.33%')
+    await fixed.setValue('')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    await fixed.setValue(1.25)
+    await toggle.trigger('click')
+    expect(fixed.attributes('disabled')).toBeDefined()
+    expect(wrapper.get(field('editor-weekend')).attributes('disabled')).toBeUndefined()
+    await wrapper.get(field('apply-weekly-rate')).trigger('click')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(42, expect.objectContaining({ weekly_rate_mode: 'weekend', rate_multiplier: 1.25 }))
     wrapper.unmount()
   })
 

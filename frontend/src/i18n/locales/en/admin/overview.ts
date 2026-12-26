@@ -1146,7 +1146,7 @@ export default {
         hint: 'For groups with one OpenAI OAuth or Setup Token account. The rate rises when usage is ahead of plan and falls when it is behind.',
         open: 'Rate settings & charts',
         policy: 'The on-plan rate is 1× with a range of {min}–{max}×. User overrides take priority. Peak pricing applies separately.',
-        schedule: 'Weekend quota is uniform throughout each day. Enable to reallocate some weekend quota to weekdays.',
+        fixedLocked: 'This rate is kept as a fallback. Turn off dynamic pricing to edit it.',
         applyHint: 'Save the group after applying these changes.',
         apply: 'Apply to group',
         discard: 'Discard unsaved rate changes?',

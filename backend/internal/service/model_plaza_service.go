@@ -45,6 +45,7 @@ type PlazaGroup struct {
 	Platform           string
 	SubscriptionType   string
 	RateMultiplier     float64
+	WeeklyRatePolicy   *WeeklyRatePolicy
 	PeakRateEnabled    bool
 	PeakStart          string
 	PeakEnd            string
@@ -132,6 +133,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			Platform:                  g.Platform,
 			SubscriptionType:          g.SubscriptionType,
 			RateMultiplier:            g.DefaultRateMultiplier(),
+			WeeklyRatePolicy:          g.PublicWeeklyRatePolicy(),
 			PeakRateEnabled:           g.PeakRateEnabled,
 			PeakStart:                 g.PeakStart,
 			PeakEnd:                   g.PeakEnd,

@@ -583,6 +583,7 @@ export interface Group {
   description: string | null
   platform: GroupPlatform
   rate_multiplier: number
+  weekly_rate_policy?: WeeklyRatePolicy
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
   max_reasoning_effort?: string // Anthropic/OpenAI reasoning ceiling; empty means unlimited
   max_reasoning_effort_over_limit?: string // downgrade (default) or deny when over the ceiling
@@ -652,6 +653,11 @@ export interface WeeklyRateConfig {
   night_percent: number
   early_finish_hours: number
   fade_hours: number
+}
+
+export interface WeeklyRatePolicy {
+  weekend: boolean
+  config: WeeklyRateConfig
 }
 
 export interface WeeklyRateQuote {

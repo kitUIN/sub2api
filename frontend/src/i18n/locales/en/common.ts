@@ -1,5 +1,23 @@
 export default {
   common: {
+    weeklyRate: {
+      title: 'How dynamic rates work',
+      groupTitle: '{name} · How dynamic rates work',
+      badge: 'Dynamic',
+      general: 'This example uses default settings. Open the info button beside a group rate to see its rules.',
+      intro: 'The group shares a seven-day quota. Usage on schedule costs 1×. Faster use raises the rate and slower use lowers it. Your personal plan limits stay the same.',
+      range: 'Rate range',
+      weekday: 'Per weekday',
+      weekend: 'Per weekend day',
+      schedule: 'In Beijing time, each weekday hour from midnight to 08:00 gets {night}% of a daytime hour. Weekend days are split evenly across 24 hours. These weights only change the quota schedule.',
+      pricing: 'Personal rates take priority. Peak and independent prices apply separately. Actual charges are determined per request.',
+      example: 'Simulation · Assumed reset at {reset} Beijing time',
+      exampleReset: 'Simulated reset (Beijing time)',
+      charts: 'Try the charts',
+      hideCharts: 'Hide charts',
+      empty: 'The simulated quota is exhausted. The fixed fallback rate applies.',
+      fallback: 'The fixed rate applies when valid quota data is unavailable or the quota runs out. This simulation has no effect on billing.'
+    },
     loading: 'Loading...',
     submitting: 'Submitting...',
     justNow: 'just now',

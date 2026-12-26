@@ -621,23 +621,11 @@
           v-model:config="createForm.weekly_rate_config"
           v-model:fallback="createForm.rate_multiplier"
         />
-        <div>
-          <label class="input-label">{{
-            createForm.platform === 'openai' && createForm.weekly_rate_mode
-              ? t("admin.groups.weeklyRate.fallback")
-              : t("admin.groups.form.rateMultiplier")
-          }}</label>
-          <input
-            v-model.number="createForm.rate_multiplier"
-            type="number"
-            step="0.0001"
-            min="0.001"
-            required
-            class="input"
-            data-tour="group-form-multiplier"
-          />
-          <p class="input-hint">{{ t("admin.groups.rateMultiplierHint") }}</p>
-        </div>
+        <GroupRateField
+          v-model="createForm.rate_multiplier"
+          :dynamic="createForm.platform === 'openai' && !!createForm.weekly_rate_mode"
+          show-hint
+        />
         <div>
           <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
           <input
@@ -2236,22 +2224,10 @@
           v-model:fallback="editForm.rate_multiplier"
           :group="editingGroup"
         />
-        <div>
-          <label class="input-label">{{
-            editForm.platform === 'openai' && editForm.weekly_rate_mode
-              ? t("admin.groups.weeklyRate.fallback")
-              : t("admin.groups.form.rateMultiplier")
-          }}</label>
-          <input
-            v-model.number="editForm.rate_multiplier"
-            type="number"
-            step="0.0001"
-            min="0.001"
-            required
-            class="input"
-            data-tour="group-form-multiplier"
-          />
-        </div>
+        <GroupRateField
+          v-model="editForm.rate_multiplier"
+          :dynamic="editForm.platform === 'openai' && !!editForm.weekly_rate_mode"
+        />
         <div>
           <label class="input-label">{{ t("admin.groups.form.rpmLimit") }}</label>
           <input
@@ -4285,7 +4261,8 @@ import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
-import { weeklyConfig, sameWeeklyConfig } from "@/components/admin/group/weeklyRate";
+import { weeklyConfig, sameWeeklyConfig } from "@/components/common/weeklyRate/weeklyRate";
+import GroupRateField from "@/components/admin/group/GroupRateField.vue";
 import WeeklyRateSettings from "@/components/admin/group/WeeklyRateSettings.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
@@ -5504,7 +5481,7 @@ const buildVideoFinalPricePreview = (form: VideoPricingFormState) => {
   });
 };
 
-// Keep the saved fallback editable while previewing the active group rate.
+// Preview the active rate without changing the saved fallback.
 const editPricingPreviewForm = computed(() => {
   const group = editingGroup.value;
   if (

@@ -131,6 +131,7 @@ func GroupFromServiceShallow(g *service.Group) *Group {
 	}
 	out := groupFromServiceBase(g)
 	out.RateMultiplier = g.DefaultRateMultiplier()
+	out.WeeklyRatePolicy = g.PublicWeeklyRatePolicy()
 	return &out
 }
 

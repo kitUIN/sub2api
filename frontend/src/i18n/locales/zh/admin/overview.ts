@@ -1143,7 +1143,7 @@ export default {
         hint: '仅适用于绑定一个 OpenAI OAuth 或 Setup Token 账号的分组。额度用得快时上调，用得慢时下调。',
         open: '动态倍率与曲线',
         policy: '按计划使用为 1×，动态范围 {min}–{max}×。用户专属倍率优先，高峰倍率另计。',
-        schedule: '周末全天均分当天额度。开启后，将周末减少的额度分配给工作日。',
+        fixedLocked: '已保留该倍率作为备用。关闭动态倍率后可修改。',
         applyHint: '应用后还需保存分组，参数才会生效。',
         apply: '应用到分组',
         discard: '放弃未保存的动态倍率设置？',

@@ -253,10 +253,17 @@ describe("GroupsView OpenAI settings", () => {
   it("enables weekend pricing without overwriting the fallback rate", async () => {
     const wrapper = await openEditDialog({ ...sourceGroup, rate_multiplier: 1.7 });
     expect(wrapper.find('[data-testid="weekly-rate-weekend"]').exists()).toBe(false);
-    await wrapper.get('[data-testid="weekly-rate-enabled"]').trigger("click");
-    await wrapper.get('[data-testid="weekly-rate-weekend"]').trigger("click");
-    expect(wrapper.get('[data-testid="weekly-rate-enabled"]').attributes("role")).toBe("switch");
-    expect(wrapper.get('[data-testid="weekly-rate-weekend"]').attributes("aria-checked")).toBe("true");
+    const fixed = wrapper.get('[data-tour="group-form-multiplier"]');
+    const toggle = wrapper.get('[data-testid="weekly-rate-enabled"]');
+    expect(fixed.attributes("disabled")).toBeUndefined();
+    await fixed.setValue("");
+    expect(toggle.attributes("disabled")).toBeDefined();
+    await fixed.setValue(1.7);
+    await toggle.trigger("click");
+    expect(toggle.attributes("role")).toBe("switch");
+    expect(wrapper.find('[data-testid="weekly-rate-weekend"]').exists()).toBe(false);
+    expect(fixed.attributes("disabled")).toBeDefined();
+    expect((fixed.element as HTMLInputElement).value).toBe("1.7");
     expect(await submit(wrapper)).toMatchObject({
       weekly_rate_mode: "weekend",
       rate_multiplier: 1.7,
@@ -281,7 +288,12 @@ describe("GroupsView OpenAI settings", () => {
     expect((wrapper.get('[data-testid="night_percent"]').element as HTMLInputElement).value).toBe("25");
     await wrapper.get('[data-testid="night_percent"]').setValue(0);
     await wrapper.get('[data-testid="max_multiplier"]').setValue(1.56);
-    await wrapper.get('[data-testid="fallback"]').setValue(0.725);
+    const fallback = wrapper.get('[data-testid="fallback"]');
+    expect(fallback.attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-testid="editor-enabled"]').trigger("click");
+    expect(fallback.attributes("disabled")).toBeUndefined();
+    await fallback.setValue(0.725);
+    await wrapper.get('[data-testid="editor-enabled"]').trigger("click");
     await wrapper.get('[data-testid="apply-weekly-rate"]').trigger("click");
     expect(wrapper.text()).not.toContain("0.8123×");
     expect(updateGroup).not.toHaveBeenCalled();
@@ -307,10 +319,13 @@ describe("GroupsView OpenAI settings", () => {
     expect(form.text()).toContain("53.20%");
     expect(form.text()).toContain("11:30");
     expect(form.text()).toContain("$0.008123");
-    await form.get('[data-testid="weekly-rate-weekend"]').trigger("click");
+    await form.get('[data-testid="open-weekly-editor"]').trigger("click");
+    await form.get('[data-testid="editor-weekend"]').trigger("click");
+    await form.get('[data-testid="apply-weekly-rate"]').trigger("click");
     expect(form.text()).not.toContain("0.8123×");
     expect(form.text()).toContain("$0.017");
     await form.get('[data-testid="weekly-rate-enabled"]').trigger("click");
+    expect(form.get('[data-tour="group-form-multiplier"]').attributes("disabled")).toBeUndefined();
     expect(await submit(wrapper)).toMatchObject({
       weekly_rate_mode: "",
       rate_multiplier: 1.7,
@@ -324,6 +339,12 @@ describe("GroupsView OpenAI settings", () => {
       weekly_rate: {status: "account", multiplier: 1},
     });
     expect(wrapper.text()).toContain("admin.groups.weeklyRate.account");
+    const toggle = wrapper.get('[data-testid="weekly-rate-enabled"]');
+    await toggle.trigger("click");
+    await toggle.trigger("click");
+    await wrapper.get('[data-testid="open-weekly-editor"]').trigger("click");
+    expect(wrapper.get('[data-testid="editor-weekend"]').attributes("aria-checked")).toBe("false");
+    await wrapper.get('[data-testid="cancel-weekly-rate"]').trigger("click");
     expect(await submit(wrapper)).toMatchObject({ weekly_rate_mode: "standard" });
     wrapper.unmount();
   });
