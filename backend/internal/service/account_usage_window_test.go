@@ -128,9 +128,14 @@ func TestCodexWeeklyWindowRedeem(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			end := now.Add(48 * time.Hour)
-			a := &Account{ID: 222, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "test"}, Extra: map[string]any{
-				"codex_7d_used_percent": 82.0, "codex_7d_reset_at": end.Format(time.RFC3339),
-			}}
+			a := &Account{
+				ID: 222, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
+				Credentials: map[string]any{"chatgpt_account_id": "test"},
+				Extra: map[string]any{
+					OpenAIAutoResetCreditEnabledExtraKey: tc.targeted,
+					"codex_7d_used_percent":              82.0, "codex_7d_reset_at": end.Format(time.RFC3339),
+				},
+			}
 			before := codexWeeklyID(a, now)
 			repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{a.ID: a}}
 			tokens := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(a): "fake-token"}}

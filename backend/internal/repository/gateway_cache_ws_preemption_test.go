@@ -52,16 +52,24 @@ func TestGatewayCacheOpenAIWSExecutionOwnershipAcrossReplicas(t *testing.T) {
 	first, releaseFirst := begin(a, 7, 11, "shared", "thread", "turn")
 	var others []context.Context
 	for _, tc := range []struct {
-		group, key   int64
-		thread, kind string
+		group, key int64
+		thread     string
 	}{
-		{7, 11, "child", "turn"}, {7, 11, "thread", "memory"}, {7, 12, "thread", "turn"}, {8, 11, "thread", "turn"},
+		{7, 11, "child"}, {7, 12, "thread"}, {8, 11, "thread"},
 	} {
-		other, release := begin(b, tc.group, tc.key, "shared", tc.thread, tc.kind)
+		other, release := begin(b, tc.group, tc.key, "shared", tc.thread, "turn")
 		defer release()
 		others = append(others, other)
 	}
-	require.Len(t, server.Keys(), 5)
+	leases := server.Keys()
+	require.Len(t, leases, 4)
+	for _, replica := range []*service.OpenAIGatewayService{a, b} {
+		memory, release := begin(replica, 7, 11, "shared", "thread", "memory")
+		defer release()
+		others = append(others, memory)
+		require.ElementsMatch(t, leases, server.Keys(), "memory requests must stay connection-local")
+	}
+	require.NoError(t, first.Err())
 	replacement, releaseReplacement := begin(b, 7, 11, "shared", "thread", "turn")
 	defer releaseReplacement()
 	select {
@@ -71,7 +79,7 @@ func TestGatewayCacheOpenAIWSExecutionOwnershipAcrossReplicas(t *testing.T) {
 		t.Fatal("other replica did not observe ownership change")
 	}
 	releaseFirst()
-	require.Len(t, server.Keys(), 5, "late release must not delete replacement lease")
+	require.ElementsMatch(t, leases, server.Keys(), "late release must not delete replacement lease")
 	require.NoError(t, replacement.Err())
 	for _, other := range others {
 		require.NoError(t, other.Err())
