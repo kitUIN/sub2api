@@ -1009,6 +1009,23 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it.each([
+    { saved: undefined, checked: 'true', click: true, sent: false },
+    { saved: false, checked: 'false', click: false, sent: false },
+    { saved: false, checked: 'false', click: true, sent: true }
+  ])('loads Astra pricing as $checked and saves $sent (click=$click)', async ({ saved, checked, click, sent }) => {
+    const account = buildAccount()
+    account.extra = saved === undefined ? {} : { openai_gpt63_astra_third_price_enabled: saved }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="openai-astra-price-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe(checked)
+    if (click) await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_gpt63_astra_third_price_enabled).toBe(sent)
+  })
+
   it('loads and submits the per-account OpenAI long-context billing toggle', async () => {
     const account = buildAccount()
     account.extra = {
@@ -1271,6 +1288,7 @@ describe('EditAccountModal', () => {
     const wrapper = mountModal(account)
 
     expect(wrapper.find('[data-testid="openai-long-context-billing-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="openai-astra-price-toggle"]').exists()).toBe(false)
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
 
@@ -1278,6 +1296,7 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty(
       'openai_long_context_billing_enabled'
     )
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('openai_gpt63_astra_third_price_enabled')
   })
 
   it('preserves an explicit OpenAI long-context billing opt-out', async () => {

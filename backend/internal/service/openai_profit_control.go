@@ -86,6 +86,26 @@ const (
 )
 
 type openAIProfitControlGateCtxKey struct{}
+type openAIProfitModelCtxKey struct{}
+
+type openAIProfitModel struct {
+	model             string
+	useAccountMapping bool
+}
+
+// WithOpenAIProfitModel carries the billing model known before selection.
+// A channel may bill the requested or channel-mapped name independently of
+// account-level routing. A response-declared model is only known at settlement.
+func WithOpenAIProfitModel(ctx context.Context, requested, forwarded string, mapping ChannelMappingResult) context.Context {
+	m := openAIProfitModel{model: forwarded, useAccountMapping: true}
+	switch {
+	case mapping.BillingModelSource == BillingModelSourceRequested && requested != "":
+		m = openAIProfitModel{model: requested}
+	case mapping.BillingModelSource == BillingModelSourceChannelMapped && mapping.MappedModel != "" && mapping.MappedModel != requested:
+		m = openAIProfitModel{model: mapping.MappedModel}
+	}
+	return context.WithValue(ctx, openAIProfitModelCtxKey{}, m)
+}
 
 // openAIProfitControlSuppressCtxKey 标记本请求显式跳过利润门（独立图片/视频
 // 端点、Grok 媒体、count_tokens、live 等利润门范围外流量）。所有装门点看到该
@@ -113,8 +133,8 @@ func profitControlOverThreshold(upstream, threshold float64) bool {
 	return upstream-threshold > profitControlRateEpsilon*math.Max(1, math.Abs(threshold))
 }
 
-// openAIProfitControlGate 是一个请求的利润准入门。除 pricingAt 外全部为预计算
-// 标量：候选过滤热路径上每账号只做一次快照解码与一次浮点比较。
+// openAIProfitControlGate 在请求内复用分组阈值。GPT-6.3 Astra 还需按候选
+// 账号的实际计费模型和开关调整，定价来源按模型在请求内缓存。
 type openAIProfitControlGate struct {
 	// groupID 是门配置来源的被调度分组；请求内按分组复用（failover 阈值稳定），
 	// composite 等跨分组调度切换分组时重新解析。
@@ -123,6 +143,8 @@ type openAIProfitControlGate struct {
 	platform string
 	// threshold = D(pricingAt) × (1 − margin − buffer)，账号倍率必须 <= 它。
 	threshold float64
+	// The same group can mix full-price and one-third-price accounts.
+	astraThirdPrice func(*Account) bool
 	// pricingAt 是本请求的统一定价时刻（D 侧）。
 	pricingAt time.Time
 }
@@ -262,10 +284,11 @@ func (s *OpenAIGatewayService) resolveOpenAIProfitControlGate(ctx context.Contex
 	deduction := group.ProfitMinMargin + group.ProfitSafetyBuffer
 	threshold := clampProfitControlThreshold(downstream * (1 - deduction))
 	return &openAIProfitControlGate{
-		groupID:   *groupID,
-		platform:  group.Platform,
-		threshold: threshold,
-		pricingAt: pricingAt,
+		groupID:         *groupID,
+		platform:        group.Platform,
+		threshold:       threshold,
+		astraThirdPrice: s.astraProfitPolicy(ctx, billingGroup, pricingAt),
+		pricingAt:       pricingAt,
 	}
 }
 
@@ -297,6 +320,38 @@ func ContextWithSelectionProfitGate(ctx context.Context, sel *AccountSelectionRe
 	return context.WithValue(ctx, openAIProfitControlGateCtxKey{}, sel.profitGate)
 }
 
+// Resolve each distinct billing model within this request only. Never cache
+// the account switch: the post-slot check must see the refreshed account.
+func (s *OpenAIGatewayService) astraProfitPolicy(ctx context.Context, group *Group, at time.Time) func(*Account) bool {
+	m, _ := ctx.Value(openAIProfitModelCtxKey{}).(openAIProfitModel)
+	if m.model == "" || s.billingService == nil {
+		return nil
+	}
+	var prices sync.Map
+	return func(a *Account) bool {
+		if !a.IsOpenAIGPT63AstraThirdPriceEnabled() {
+			return false
+		}
+		model := m.model
+		if m.useAccountMapping && a.Credentials["model_mapping"] != nil && !a.IsOpenAIPassthroughEnabled() {
+			model = a.GetMappedModel(model)
+		}
+		if cached, ok := prices.Load(model); ok {
+			return cached.(bool)
+		}
+		var eligible bool
+		if s.resolver != nil {
+			resolved := s.resolver.Resolve(ctx, PricingInput{Model: model, Group: group, GroupID: &group.ID})
+			eligible = resolved.Mode == BillingModeToken && usesGPT63AstraCatalogPrice(model, resolved.BasePricing, resolved)
+		} else {
+			pricing, _ := s.billingService.getModelPricingAt(model, at)
+			eligible = usesGPT63AstraCatalogPrice(model, pricing, nil)
+		}
+		prices.Store(model, eligible)
+		return eligible
+	}
+}
+
 // openAIProfitControlVetoReason 报告利润门是否否决该账号。ctx 中没有门
 // （分组未启用利润控制或本请求跳门）或账号为 nil 时一律放行。
 func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool, string) {
@@ -312,8 +367,12 @@ func openAIProfitControlVetoReason(ctx context.Context, account *Account) (bool,
 		return true, openAIProfitFilterReasonInvalidAccountRate
 	}
 	upstream := *account.RateMultiplier
-	if profitControlOverThreshold(upstream, gate.threshold) {
-		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, gate.threshold, openAIProfitFilterReasonThreshold)
+	threshold := gate.threshold
+	if gate.astraThirdPrice != nil && gate.astraThirdPrice(account) {
+		threshold /= gpt63AstraPriceDivisor
+	}
+	if profitControlOverThreshold(upstream, threshold) {
+		openAIProfitControlObserverInstance.recordVeto(gate.groupID, gate.platform, threshold, openAIProfitFilterReasonThreshold)
 		return true, openAIProfitFilterReasonThreshold
 	}
 	return false, ""

@@ -78,7 +78,10 @@ type Account struct {
 
 type OpenAIEndpointCapability string
 
-const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
+const (
+	openAILongContextBillingEnabledKey   = "openai_long_context_billing_enabled"
+	OpenAIGPT63AstraThirdPriceEnabledKey = "openai_gpt63_astra_third_price_enabled"
+)
 
 // OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
 // into treating terminal "default" response service_tier echoes as
@@ -1572,6 +1575,24 @@ func (a *Account) SupportsAccountQuota() bool {
 
 func (a *Account) IsOpenAI() bool {
 	return a.Platform == PlatformOpenAI
+}
+
+func supportsOpenAIAccountBilling(accountType string) bool {
+	switch accountType {
+	case AccountTypeOAuth, AccountTypeSetupToken, AccountTypeAPIKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsOpenAIGPT63AstraThirdPriceEnabled defaults existing accounts to the same policy as new ones.
+func (a *Account) IsOpenAIGPT63AstraThirdPriceEnabled() bool {
+	if a == nil || !a.IsOpenAI() || !supportsOpenAIAccountBilling(a.Type) {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIGPT63AstraThirdPriceEnabledKey].(bool)
+	return !ok || enabled
 }
 
 func (a *Account) IsOpenAILongContextBillingEnabled() bool {

@@ -2610,6 +2610,11 @@
         />
       </div>
 
+      <OpenAIAstraPriceField
+        v-if="account?.platform === 'openai' && !isSparkShadow && (account.type === 'oauth' || account.type === 'setup-token' || account.type === 'apikey')"
+        v-model="astraThirdPrice"
+      />
+
       <!-- OpenAI API 长上下文计费开关 -->
       <div
         v-if="account?.platform === 'openai' && !isSparkShadow && !hideAccountLongContextBilling && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
@@ -3623,6 +3628,7 @@ import {
   readOpenAIImageSizeTiers,
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
+import OpenAIAstraPriceField from '@/components/account/OpenAIAstraPriceField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
@@ -4392,6 +4398,7 @@ const openaiPassthroughEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
+const astraThirdPrice = ref(true)
 const openAILongContextBillingEnabled = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 watch(editBaseUrl, () => {
@@ -4998,6 +5005,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
+  astraThirdPrice.value = true
   openAILongContextBillingEnabled.value = false
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   editPlanType.value = ''
@@ -5021,6 +5029,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     openaiPassthroughModelFilterEnabled.value = extra?.openai_passthrough_model_filter === true
     openaiFlattenNamespacesEnabled.value =
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
+    astraThirdPrice.value = extra?.openai_gpt63_astra_third_price_enabled !== false
     const longContextBillingValue = extra?.openai_long_context_billing_enabled
     openAILongContextBillingEnabled.value = longContextBillingValue === true
     // plan_type 手动覆盖仅 OAuth 有实际调度语义(IsOpenAIChatGPTSubscription 要求 oauth),故只对 oauth 回填
@@ -6669,8 +6678,10 @@ const handleSubmit = async () => {
         delete newExtra.openai_responses_flatten_namespaces
       }
       if (isSparkShadow.value) {
+        delete newExtra.openai_gpt63_astra_third_price_enabled
         delete newExtra.openai_long_context_billing_enabled
       } else {
+        newExtra.openai_gpt63_astra_third_price_enabled = astraThirdPrice.value
         newExtra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
       }
       if (props.account.type === 'apikey' && ignoreDefaultTierDowngrade.value) {

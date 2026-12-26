@@ -56,6 +56,15 @@ func TestSchedulerMetadataAccountKeepsOpenAISubscriptionIdentity(t *testing.T) {
 	require.Empty(t, metadata.GetCredential("access_token"))
 }
 
+func TestSchedulerMetadataAccountKeepsGPT63AstraOptOut(t *testing.T) {
+	account := service.Account{
+		ID: 25, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Extra: map[string]any{service.OpenAIGPT63AstraThirdPriceEnabledKey: false},
+	}
+	metadata := buildSchedulerMetadataAccount(account)
+	require.False(t, metadata.IsOpenAIGPT63AstraThirdPriceEnabled())
+}
+
 func TestSchedulerMetadataAccountKeepsOpenAIVideoReadBridgeProjection(t *testing.T) {
 	account := service.Account{
 		ID:       26,

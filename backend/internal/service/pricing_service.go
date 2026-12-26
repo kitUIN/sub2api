@@ -253,7 +253,7 @@ var (
 // tokenPriceOverrides tracks explicit nonnegative rates from pricing.override_file.
 // Keep this provenance with the parsed card so billing never rereads the file.
 type tokenPriceOverrides struct {
-	input, output, cacheRead bool
+	input, output, cacheRead, otherTokenRate bool
 }
 
 // LiteLLMModelPricing LiteLLM价格数据结构
@@ -1020,9 +1020,10 @@ func (s *PricingService) resolvePricingEntries(rawData map[string]json.RawMessag
 		rawData[name] = merged
 		inherited, explicit := flags[name], tokenPriceOverridesFromPatch(patch)
 		flags[name] = tokenPriceOverrides{
-			input:     inherited.input || explicit.input,
-			output:    inherited.output || explicit.output,
-			cacheRead: inherited.cacheRead || explicit.cacheRead,
+			input:          inherited.input || explicit.input,
+			output:         inherited.output || explicit.output,
+			cacheRead:      inherited.cacheRead || explicit.cacheRead,
+			otherTokenRate: inherited.otherTokenRate || explicit.otherTokenRate,
 		}
 	}
 	for name := range overrides {
@@ -1072,11 +1073,23 @@ func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
 		var rate *float64
 		return json.Unmarshal(fields[field], &rate) == nil && rate != nil && *rate >= 0
 	}
-	return tokenPriceOverrides{
+	flags := tokenPriceOverrides{
 		input:     explicitRate("input_cost_per_token"),
 		output:    explicitRate("output_cost_per_token"),
 		cacheRead: explicitRate("cache_read_input_token_cost"),
 	}
+	// Include cache writes, priority and context tiers without treating a
+	// threshold-only override as a custom token price.
+	for field := range fields {
+		if (strings.HasPrefix(field, "cache_creation_input_token_cost") ||
+			strings.HasPrefix(field, "input_cost_per_token_") ||
+			strings.HasPrefix(field, "output_cost_per_token_") ||
+			strings.HasPrefix(field, "cache_read_input_token_cost_")) && explicitRate(field) {
+			flags.otherTokenRate = true
+			break
+		}
+	}
+	return flags
 }
 
 // loadPricingOverrideEntries 读取 override 文件的原始条目。未配置返回 nil；

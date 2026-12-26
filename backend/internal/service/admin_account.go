@@ -320,7 +320,7 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 		SkipDefaultGroupBind:  true,
 		SkipMixedChannelCheck: true,
 	}
-	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	accountExtra, err := normalizeOpenAIAccountBillingExtra(input.Platform, input.Extra)
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
@@ -375,29 +375,29 @@ func normalizeAccountConcurrency(platform, accountType string, concurrency int) 
 	return concurrency
 }
 
-// ValidateOpenAILongContextBillingExtra validates the OpenAI account billing flag when present.
-func ValidateOpenAILongContextBillingExtra(platform string, extra map[string]any) error {
+// ValidateOpenAIAccountBillingExtra validates optional account billing switches.
+func ValidateOpenAIAccountBillingExtra(platform string, extra map[string]any) error {
 	if platform != PlatformOpenAI {
 		return nil
 	}
-	raw, exists := extra[openAILongContextBillingEnabledKey]
-	if !exists {
-		return nil
+	if raw, exists := extra[openAILongContextBillingEnabledKey]; exists {
+		if _, ok := raw.(bool); !ok {
+			return infraerrors.BadRequest("OPENAI_LONG_CONTEXT_BILLING_INVALID", openAILongContextBillingEnabledKey+" must be a boolean")
+		}
 	}
-	if _, ok := raw.(bool); !ok {
-		return infraerrors.BadRequest(
-			"OPENAI_LONG_CONTEXT_BILLING_INVALID",
-			"openai_long_context_billing_enabled must be a boolean",
-		)
+	if raw, exists := extra[OpenAIGPT63AstraThirdPriceEnabledKey]; exists {
+		if _, ok := raw.(bool); !ok {
+			return infraerrors.BadRequest("OPENAI_GPT63_ASTRA_THIRD_PRICE_INVALID", OpenAIGPT63AstraThirdPriceEnabledKey+" must be a boolean")
+		}
 	}
 	return nil
 }
 
-func normalizeOpenAILongContextBillingExtra(platform string, extra map[string]any) (map[string]any, error) {
+func normalizeOpenAIAccountBillingExtra(platform string, extra map[string]any) (map[string]any, error) {
 	if platform != PlatformOpenAI {
 		return extra, nil
 	}
-	if err := ValidateOpenAILongContextBillingExtra(platform, extra); err != nil {
+	if err := ValidateOpenAIAccountBillingExtra(platform, extra); err != nil {
 		return nil, err
 	}
 
@@ -412,17 +412,17 @@ func normalizeOpenAILongContextBillingExtra(platform string, extra map[string]an
 	return normalized, nil
 }
 
-func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *UpdateAccountInput) (map[string]any, error) {
-	normalized, err := normalizeOpenAILongContextBillingExtra(account.Platform, input.Extra)
+func normalizeOpenAIAccountBillingUpdateExtra(account *Account, input *UpdateAccountInput) (map[string]any, error) {
+	normalized, err := normalizeOpenAIAccountBillingExtra(account.Platform, input.Extra)
 	if err != nil || account.Platform != PlatformOpenAI {
 		return normalized, err
 	}
 
-	_, provided := input.Extra[openAILongContextBillingEnabledKey]
-	current, hasCurrent := account.Extra[openAILongContextBillingEnabledKey].(bool)
-	if !provided {
-		if hasCurrent {
-			normalized[openAILongContextBillingEnabledKey] = current
+	for _, key := range []string{openAILongContextBillingEnabledKey, OpenAIGPT63AstraThirdPriceEnabledKey} {
+		if _, provided := input.Extra[key]; !provided {
+			if current, ok := account.Extra[key].(bool); ok {
+				normalized[key] = current
+			}
 		}
 	}
 	return normalized, nil
@@ -577,7 +577,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 }
 
 func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccountInput) (*Account, error) {
-	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	accountExtra, err := normalizeOpenAIAccountBillingExtra(input.Platform, input.Extra)
 	if err != nil {
 		return nil, err
 	}
@@ -703,7 +703,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	prevSchedulable := ollamaCloudSchedulableBySave(account)
 	var normalizedExtra map[string]any
 	if input.Extra != nil {
-		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
+		normalizedExtra, err = normalizeOpenAIAccountBillingUpdateExtra(account, input)
 		if err != nil {
 			return nil, err
 		}
@@ -1129,12 +1129,14 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 		loadedAccount = account
 		return loadedAccount, nil
 	}
-	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+	_, hasLongContext := updates[openAILongContextBillingEnabledKey]
+	_, hasAstraPrice := updates[OpenAIGPT63AstraThirdPriceEnabledKey]
+	if hasLongContext || hasAstraPrice {
 		account, err := loadAccount()
 		if err != nil {
 			return err
 		}
-		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
+		if err := ValidateOpenAIAccountBillingExtra(account.Platform, updates); err != nil {
 			return err
 		}
 	}

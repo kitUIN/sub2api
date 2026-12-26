@@ -219,6 +219,7 @@ type CostBreakdown struct {
 	ActualCost                float64 // 应用倍率后的实际费用
 	BillingMode               string  // 计费模式（"token"/"per_request"/"image"），由 CalculateCostUnified 填充
 	LongContextBillingApplied bool
+	astraThirdPriceApplied    bool
 }
 
 func applyCostBreakdownMultiplier(cost *CostBreakdown, multiplier float64) {
@@ -2041,6 +2042,37 @@ type CostInput struct {
 	LongContextBillingEnabled *bool
 	// DisableModelLongContextPricing 豁免模型价卡的长上下文附加费，不改变自定义区间价格。
 	DisableModelLongContextPricing bool
+	astraThirdPrice                bool
+}
+
+const gpt63AstraPriceDivisor = 3
+
+// Profit admission and settlement must agree on whether an operator has set
+// token prices. A multiplier-only card still uses the catalog's base prices.
+func usesGPT63AstraCatalogPrice(model string, pricing *ModelPricing, resolved *ResolvedPricing) bool {
+	if pricing == nil || pricing.priceOverrides != (tokenPriceOverrides{}) || hasExplicitChannelOrGroupRate(resolved) {
+		return false
+	}
+	if pricing.aliasTarget != "" && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
+		model = pricing.aliasTarget
+	}
+	return openai.GPT63ModelID(model) == "gpt-6.3-astra"
+}
+
+// Discount only the customer's token charge. The shared price card, upstream
+// cost and per-request surcharges must remain at their original values.
+func (input CostInput) applyAstraThirdPrice(cost *CostBreakdown, pricing *ModelPricing, resolved *ResolvedPricing) {
+	if input.astraThirdPrice && usesGPT63AstraCatalogPrice(input.Model, pricing, resolved) {
+		cost.ActualCost /= gpt63AstraPriceDivisor
+		cost.astraThirdPriceApplied = true
+	}
+}
+
+func (cost *CostBreakdown) openAITokenRate(rate float64) float64 {
+	if cost != nil && cost.astraThirdPriceApplied {
+		return rate / gpt63AstraPriceDivisor
+	}
+	return rate
 }
 
 // CalculateCostUnified 统一计费入口，支持三种计费模式。
@@ -2058,6 +2090,7 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 		}
 		breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongContextBilling && !input.DisableModelLongContextPricing)
 		applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
+		input.applyAstraThirdPrice(breakdown, pricing, nil)
 		return breakdown, nil
 	}
 
@@ -2157,6 +2190,7 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
 	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
+	input.applyAstraThirdPrice(breakdown, pricing, resolved)
 	return breakdown, nil
 }
 

@@ -74,7 +74,7 @@ func TestCalculateOpenAIRecordUsageCost_ZeroImageBilling(t *testing.T) {
 					result.ImageSize = "4K"
 				}
 				cost, err := svc.calculateOpenAIRecordUsageCost(context.Background(), result, apiKey,
-					[]string{model}, 1.3, 1, 1, 2, testCase.tokens, "", boolPtr(false), false, time.Time{})
+					[]string{model}, 1.3, 1, 1, 2, testCase.tokens, "", openAIAccountBillingPolicy{longContextGate: boolPtr(false)}, time.Time{})
 				require.NoError(t, err)
 				require.NotNil(t, cost)
 				require.Equal(t, string(testCase.mode), cost.BillingMode)

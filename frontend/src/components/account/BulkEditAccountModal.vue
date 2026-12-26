@@ -178,6 +178,13 @@
         </div>
       </div>
 
+      <OpenAIAstraPriceField
+        v-if="allOpenAIPassthroughCapable"
+        v-model="astraThirdPrice"
+        v-model:apply="applyAstraThirdPrice"
+        bulk
+      />
+
       <!-- OpenAI API long-context billing -->
       <div
         v-if="allOpenAIPassthroughCapable"
@@ -1660,6 +1667,7 @@ import type {
   OpenAIEndpointCapability,
   OpenAIResponsesMode
 } from '@/types'
+import OpenAIAstraPriceField from '@/components/account/OpenAIAstraPriceField.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -1857,6 +1865,8 @@ const enableGroups = ref(false)
 const enableOpenAIPassthrough = ref(false)
 const enableOpenAIPassthroughModelFilter = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
+const applyAstraThirdPrice = ref(false)
+const astraThirdPrice = ref(true)
 const enableOpenAILongContextBilling = ref(false)
 const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
@@ -2235,6 +2245,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.openai_responses_flatten_namespaces = openaiFlattenNamespacesEnabled.value
   }
 
+  if (applyAstraThirdPrice.value && allOpenAIPassthroughCapable.value) {
+    ensureExtra().openai_gpt63_astra_third_price_enabled = astraThirdPrice.value
+  }
+
   if (applyOpenAILongContextBilling) {
     const extra = ensureExtra()
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
@@ -2479,6 +2493,7 @@ const handleSubmit = async () => {
     enableOpenAIPassthrough.value ||
     (enableOpenAIPassthroughModelFilter.value && allOpenAIPassthroughCapable.value) ||
     enableOpenAIFlattenNamespaces.value ||
+    (applyAstraThirdPrice.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
@@ -2647,6 +2662,8 @@ watch(
       enableOpenAIPassthrough.value = false
       enableOpenAIPassthroughModelFilter.value = false
       enableOpenAIFlattenNamespaces.value = false
+      applyAstraThirdPrice.value = false
+      astraThirdPrice.value = true
       enableOpenAILongContextBilling.value = false
       enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIImageSizeTiers.value = false

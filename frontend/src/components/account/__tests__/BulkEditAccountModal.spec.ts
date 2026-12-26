@@ -433,6 +433,7 @@ describe('BulkEditAccountModal', () => {
         selectedTypes
       })
       expect(wrapper.find('#bulk-edit-openai-long-context-billing-enabled').exists()).toBe(true)
+      expect(wrapper.find('#bulk-edit-openai-astra-price-enabled').exists()).toBe(true)
       wrapper.unmount()
     }
 
@@ -441,6 +442,7 @@ describe('BulkEditAccountModal', () => {
       selectedTypes: ['apikey']
     })
     expect(mixed.find('#bulk-edit-openai-long-context-billing-enabled').exists()).toBe(false)
+    expect(mixed.find('#bulk-edit-openai-astra-price-enabled').exists()).toBe(false)
     expect(mixed.find('#bulk-edit-openai-endpoint-capabilities-enabled').exists()).toBe(false)
     expect(mixed.find('#bulk-edit-openai-responses-mode-enabled').exists()).toBe(false)
   })
@@ -460,6 +462,24 @@ describe('BulkEditAccountModal', () => {
     })
     expect(oauth.find('#bulk-edit-openai-endpoint-capabilities-enabled').exists()).toBe(false)
     expect(oauth.find('#bulk-edit-openai-responses-mode-enabled').exists()).toBe(false)
+  })
+
+  it.each([true, false])('勾选后独立批量设置 GPT-6.3 Astra 三分之一定价为 %s', async (enabled) => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['oauth', 'apikey']
+    })
+    const toggle = wrapper.get('[data-testid="openai-astra-price-toggle"]')
+    expect(toggle.attributes('disabled')).toBeDefined()
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await wrapper.get('#bulk-edit-openai-astra-price-enabled').setValue(true)
+    if (!enabled) await toggle.trigger('click')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith([1, 2], {
+      extra: { openai_gpt63_astra_third_price_enabled: enabled }
+    })
   })
 
   it('长上下文设置独立启用并提交布尔值', async () => {

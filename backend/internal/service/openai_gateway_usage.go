@@ -359,8 +359,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result.ServiceTier != nil {
 		serviceTier = strings.TrimSpace(*result.ServiceTier)
 	}
-	longContextBillingGate := openAILongContextBillingGate(billingAccount)
-	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
+	policy := openAIAccountBillingPolicy{
+		longContextGate:   openAILongContextBillingGate(billingAccount),
+		longContextExempt: openAISubscriptionLongContextExempt(billingAccount, result),
+		astraThirdPrice:   billingAccount.IsOpenAIGPT63AstraThirdPriceEnabled(),
+	}
 	cost, err = s.calculateOpenAIRecordUsageCost(
 		ctx,
 		result,
@@ -372,8 +375,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		baseMultiplier,
 		tokens,
 		serviceTier,
-		longContextBillingGate,
-		modelLongContextExempt,
+		policy,
 		pricingAt,
 	)
 	if err != nil {
@@ -412,13 +414,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			responseModels := s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, usageBillingModelCandidates(responseModel))
 			responseCost, responseErr := s.calculateOpenAIRecordUsageCost(
 				ctx, result, apiKey, responseModels, multiplier, imageMultiplier,
-				videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, modelLongContextExempt, pricingAt,
+				videoMultiplier, baseMultiplier, tokens, serviceTier, policy, pricingAt,
 			)
 			// 基线定价源以 baselineBillingModel 为准：它正是 calculateOpenAIRecordUsageCost
 			// 内部做渠道定价判断时使用的模型，且"首候选有渠道价"必然意味着首候选就是实际
 			// 定价基准（有渠道价就一定能算出价，循环不会落到后续候选）。
 			baselineChannelPriced := s.resolveOpenAIChannelPricing(ctx, baselineBillingModel, apiKey) != nil
-			if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
+			if responseErr == nil && responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) &&
+				(!cost.astraThirdPriceApplied || responseCost.ActualCost <= cost.ActualCost+responseModelBillingCostEpsilon) {
 				logResponseModelBillingApplied("service.openai_gateway", account, result.RequestID,
 					baselineBillingModel, responseModel, cost, responseCost)
 				billingModels = responseModels
@@ -442,8 +445,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			baseMultiplier,
 			tokens,
 			"",
-			longContextBillingGate,
-			modelLongContextExempt,
+			policy,
 			pricingAt,
 		)
 		if standardErr != nil && !isUsagePricingUnavailableError(standardErr) {
@@ -453,6 +455,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		// usage row instead of dropping it on the Standard re-evaluation.
 		if standardErr == nil && cost != nil && standardCost != nil {
 			cost.ActualCost = standardCost.ActualCost
+			cost.astraThirdPriceApplied = standardCost.astraThirdPriceApplied
 		}
 	}
 
@@ -561,6 +564,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.ActualCost = cost.ActualCost
 		usageLog.LongContextBillingApplied = cost.LongContextBillingApplied
 	}
+	multiplier = cost.openAITokenRate(multiplier)
 	if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = videoMultiplier
 	} else if result.ImageCount > 0 {
@@ -619,7 +623,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			tokens, result.TurnUsages, cost.TotalCost, pricingAt,
-			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
+			accountStatsLongContextPricingEnabled(policy.longContextGate) && !policy.longContextExempt, 1,
 		)
 	}
 
@@ -699,6 +703,13 @@ func openAISubscriptionLongContextExempt(account *Account, result *OpenAIForward
 	return openai.GPT63ModelID(model) != "" || openai.GPT62ModelID(model) != "" || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model)
 }
 
+// Snapshot the credential owner's billing switches once for all turns and re-evaluations.
+type openAIAccountBillingPolicy struct {
+	longContextGate   *bool
+	longContextExempt bool
+	astraThirdPrice   bool
+}
+
 func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	ctx context.Context,
 	result *OpenAIForwardResult,
@@ -710,8 +721,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	webSearchMultiplier float64,
 	tokens UsageTokens,
 	serviceTier string,
-	longContextBillingGate *bool,
-	modelLongContextExempt bool,
+	policy openAIAccountBillingPolicy,
 	pricingAt time.Time,
 ) (*CostBreakdown, error) {
 	billingModel := firstUsageBillingModel(billingModels)
@@ -772,8 +782,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 				tokens,
 				serviceTier,
 				optionalStringValue(result.ReasoningEffort),
-				longContextBillingGate,
-				modelLongContextExempt,
+				policy,
 			)
 			if err == nil {
 				tokenCost = cost
@@ -783,7 +792,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		}
 	}
 	if result != nil && result.ImageCount > 0 {
-		applyIndependentImageTokenRate(apiKey, tokenCost, multiplier, imageMultiplier)
+		applyIndependentImageTokenRate(apiKey, tokenCost, tokenCost.openAITokenRate(multiplier), imageMultiplier)
 	}
 	// Search surcharge is additive. Never let a zero/default search cost mask a
 	// real token-pricing failure for requests that attempted token billing.
@@ -871,8 +880,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 	tokens UsageTokens,
 	serviceTier string,
 	reasoningEffort string,
-	longContextBillingGate *bool,
-	modelLongContextExempt bool,
+	policy openAIAccountBillingPolicy,
 ) (*CostBreakdown, error) {
 	imageCount := 0
 	if result != nil {
@@ -889,8 +897,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			imageCount,
 			serviceTier,
 			reasoningEffort,
-			longContextBillingGate,
-			modelLongContextExempt,
+			policy,
 		)
 	}
 	capFastToStandard := capOpenAIFastTurnTierToStandardFromContext(ctx)
@@ -908,8 +915,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			imageCount,
 			turnTier,
 			reasoningEffort,
-			longContextBillingGate,
-			modelLongContextExempt,
+			policy,
 		)
 		if err != nil {
 			return nil, err
@@ -926,12 +932,12 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 				imageCount,
 				bestTier,
 				reasoningEffort,
-				longContextBillingGate,
-				modelLongContextExempt,
+				policy,
 			)
 		}
 		if i == 0 {
 			combined.BillingMode = turnCost.BillingMode
+			combined.astraThirdPriceApplied = turnCost.astraThirdPriceApplied
 		}
 		combined.InputCost += turnCost.InputCost
 		combined.ImageInputCost += turnCost.ImageInputCost
@@ -1057,13 +1063,13 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 	imageCount int,
 	serviceTier string,
 	reasoningEffort string,
-	longContextBillingGate *bool,
-	modelLongContextExempt bool,
+	policy openAIAccountBillingPolicy,
 ) (*CostBreakdown, error) {
 	input := CostInput{
 		Ctx: ctx, Model: billingModel, Tokens: tokens, RequestCount: 1, RateMultiplier: multiplier,
-		PricingAt: pricingAt, ServiceTier: serviceTier, LongContextBillingEnabled: longContextBillingGate,
-		DisableModelLongContextPricing: modelLongContextExempt,
+		PricingAt: pricingAt, ServiceTier: serviceTier, LongContextBillingEnabled: policy.longContextGate,
+		DisableModelLongContextPricing: policy.longContextExempt,
+		astraThirdPrice:                policy.astraThirdPrice,
 	}
 	if s.resolver != nil && apiKey.Group != nil {
 		input.GroupID = &apiKey.Group.ID

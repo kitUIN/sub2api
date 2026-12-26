@@ -9,6 +9,7 @@ import (
 )
 
 type bulkOpenAISettings struct {
+	astraThirdPrice                   bool
 	longContextBilling                bool
 	ignoreDefaultServiceTierDowngrade bool
 	endpointCapabilities              bool
@@ -18,7 +19,7 @@ type bulkOpenAISettings struct {
 }
 
 func (s bulkOpenAISettings) any() bool {
-	return s.longContextBilling || s.ignoreDefaultServiceTierDowngrade || s.endpointCapabilities || s.responsesMode
+	return s.astraThirdPrice || s.longContextBilling || s.ignoreDefaultServiceTierDowngrade || s.endpointCapabilities || s.responsesMode
 }
 
 func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISettings, error) {
@@ -27,9 +28,10 @@ func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISett
 		return settings, nil
 	}
 
-	if _, exists := input.Extra[openAILongContextBillingEnabledKey]; exists {
-		settings.longContextBilling = true
-		if err := ValidateOpenAILongContextBillingExtra(PlatformOpenAI, input.Extra); err != nil {
+	_, settings.astraThirdPrice = input.Extra[OpenAIGPT63AstraThirdPriceEnabledKey]
+	_, settings.longContextBilling = input.Extra[openAILongContextBillingEnabledKey]
+	if settings.astraThirdPrice || settings.longContextBilling {
+		if err := ValidateOpenAIAccountBillingExtra(PlatformOpenAI, input.Extra); err != nil {
 			return settings, err
 		}
 	}
@@ -179,8 +181,12 @@ func validateBulkOpenAISettingsTargets(
 			return 0, invalidBulkOpenAITarget(accountID, "account does not exist")
 		}
 
+		if settings.astraThirdPrice && (!account.IsOpenAI() || !supportsOpenAIAccountBilling(account.Type) || account.IsShadow()) {
+			return 0, invalidBulkOpenAITarget(accountID, "GPT-6.3 Astra pricing requires a parent OpenAI OAuth, setup-token, or API-key account")
+		}
+
 		if settings.longContextBilling {
-			if account.Platform != PlatformOpenAI || !supportsOpenAILongContextBilling(account.Type) {
+			if account.Platform != PlatformOpenAI || !supportsOpenAIAccountBilling(account.Type) {
 				return 0, invalidBulkOpenAITarget(accountID, "long-context billing requires an OpenAI OAuth, setup-token, or API-key account")
 			}
 			if account.IsShadow() {
@@ -223,15 +229,6 @@ func validateBulkOpenAISettingsTargets(
 		)
 	}
 	return inheritedCount, nil
-}
-
-func supportsOpenAILongContextBilling(accountType string) bool {
-	switch accountType {
-	case AccountTypeOAuth, AccountTypeSetupToken, AccountTypeAPIKey:
-		return true
-	default:
-		return false
-	}
 }
 
 func invalidBulkOpenAITarget(accountID int64, message string) error {

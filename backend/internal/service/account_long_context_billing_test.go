@@ -35,28 +35,28 @@ func TestAccountIsOpenAILongContextBillingEnabled(t *testing.T) {
 
 func TestNormalizeOpenAILongContextBillingExtra(t *testing.T) {
 	t.Run("OpenAI missing key persists disabled default", func(t *testing.T) {
-		extra, err := normalizeOpenAILongContextBillingExtra(PlatformOpenAI, nil)
+		extra, err := normalizeOpenAIAccountBillingExtra(PlatformOpenAI, nil)
 
 		require.NoError(t, err)
 		require.Equal(t, false, extra["openai_long_context_billing_enabled"])
 	})
 
 	t.Run("OpenAI explicit false is preserved", func(t *testing.T) {
-		extra, err := normalizeOpenAILongContextBillingExtra(PlatformOpenAI, map[string]any{"openai_long_context_billing_enabled": false})
+		extra, err := normalizeOpenAIAccountBillingExtra(PlatformOpenAI, map[string]any{"openai_long_context_billing_enabled": false})
 
 		require.NoError(t, err)
 		require.Equal(t, false, extra["openai_long_context_billing_enabled"])
 	})
 
 	t.Run("OpenAI malformed value is rejected", func(t *testing.T) {
-		_, err := normalizeOpenAILongContextBillingExtra(PlatformOpenAI, map[string]any{"openai_long_context_billing_enabled": "false"})
+		_, err := normalizeOpenAIAccountBillingExtra(PlatformOpenAI, map[string]any{"openai_long_context_billing_enabled": "false"})
 
 		require.Error(t, err)
 		require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
 	})
 
 	t.Run("non OpenAI extra is unchanged", func(t *testing.T) {
-		extra, err := normalizeOpenAILongContextBillingExtra(PlatformGrok, nil)
+		extra, err := normalizeOpenAIAccountBillingExtra(PlatformGrok, nil)
 
 		require.NoError(t, err)
 		require.Nil(t, extra)
@@ -64,7 +64,7 @@ func TestNormalizeOpenAILongContextBillingExtra(t *testing.T) {
 
 	t.Run("non OpenAI malformed value is ignored", func(t *testing.T) {
 		extra := map[string]any{openAILongContextBillingEnabledKey: "provider-owned"}
-		normalized, err := normalizeOpenAILongContextBillingExtra(PlatformAnthropic, extra)
+		normalized, err := normalizeOpenAIAccountBillingExtra(PlatformAnthropic, extra)
 
 		require.NoError(t, err)
 		require.Equal(t, extra, normalized)

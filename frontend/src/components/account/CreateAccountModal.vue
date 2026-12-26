@@ -3601,6 +3601,12 @@
         </div>
       </div>
 
+      <OpenAIAstraPriceField
+        v-if="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
+        :model-value="astraThirdPrice ?? true"
+        @update:model-value="astraThirdPrice = $event"
+      />
+
       <!-- OpenAI API 长上下文计费开关 -->
       <div
         v-if="form.platform === 'openai' && !hideAccountLongContextBilling && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
@@ -4435,6 +4441,7 @@ import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
+import OpenAIAstraPriceField from '@/components/account/OpenAIAstraPriceField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
@@ -5054,6 +5061,8 @@ const openaiPassthroughEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
+// Undefined means unchanged when re-importing an existing Codex account.
+const astraThirdPrice = ref<boolean>()
 const openAILongContextBillingEnabled = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 watch(apiKeyBaseUrl, () => {
@@ -6068,6 +6077,7 @@ const resetForm = () => {
   openaiPassthroughEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
+  astraThirdPrice.value = undefined
   openAILongContextBillingEnabled.value = false
   openAILongContextBillingTouched.value = false
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -6170,6 +6180,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   } else {
     delete extra.openai_responses_flatten_namespaces
   }
+  extra.openai_gpt63_astra_third_price_enabled = astraThirdPrice.value ?? true
   extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
   if (accountCategory.value === 'apikey' && ignoreDefaultTierDowngrade.value) {
     extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
@@ -6251,6 +6262,9 @@ const buildOpenAICodexImportExtra = (): Record<string, unknown> | undefined => {
   const extra = buildOpenAIExtra()
   if (!extra) {
     return undefined
+  }
+  if (astraThirdPrice.value === undefined) {
+    delete extra.openai_gpt63_astra_third_price_enabled
   }
   if (!openAILongContextBillingTouched.value) {
     delete extra.openai_long_context_billing_enabled
