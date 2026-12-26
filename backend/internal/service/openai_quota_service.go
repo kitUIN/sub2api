@@ -215,6 +215,9 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, re
 			}
 			status := resp.StatusCode
 			if isOpenAIAutoResetContext(ctx) {
+				if status == http.StatusTooManyRequests && ctx.Value(openAIExpiryProbeKey{}) == true {
+					return nil, openAIExpiryLimitError(resp.Header)
+				}
 				slog.Warn("openai_quota_query_failed", "account_id", accountID, "status", status, "source", "auto_reset")
 				return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_UPSTREAM_ERROR", "upstream returned %d", status)
 			}
@@ -231,7 +234,14 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, re
 	payload.FetchedAt = time.Now().Unix()
 	details := s.queryResetCreditDetails(callCtx, client, accessToken, chatGPTAccountID, fedRAMP, accountID)
 	if details != nil {
+		if details.expiryLimitErr != nil {
+			return nil, details.expiryLimitErr
+		}
 		payload.autoResetCandidates = details.AutoResetCandidates
+		if ctx.Value(openAIExpiryProbeKey{}) == true && len(details.AutoResetCandidates) < details.AvailableCreditCount {
+			// A missing date makes it impossible to confirm the earliest card.
+			payload.autoResetCandidates = nil
+		}
 		hasDetailCount := details.AvailableCount != nil
 		if payload.RateLimitResetCredits == nil {
 			payload.RateLimitResetCredits = &OpenAIRateLimitResetCredits{}
@@ -397,6 +407,9 @@ func (s *OpenAIQuotaService) queryResetCreditDetails(ctx context.Context, client
 		return nil
 	}
 	if !resp.IsSuccessState() {
+		if resp.StatusCode == http.StatusTooManyRequests && ctx.Value(openAIExpiryProbeKey{}) == true {
+			return &openAIRateLimitResetCreditDetails{expiryLimitErr: openAIExpiryLimitError(resp.Header)}
+		}
 		slog.Warn("openai_quota_reset_credit_details_failed", "account_id", accountID, "status", resp.StatusCode)
 		return nil
 	}
@@ -497,7 +510,14 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 			if err != nil {
 				return nil, fmt.Errorf("recheck automatic reset configuration: %w", err)
 			}
-			if !ResolveOpenAIAutoResetCreditConfig(account).Enabled || !account.IsActive() || !account.Schedulable {
+			config := ResolveOpenAIAutoResetCreditConfig(account)
+			if at, ok := callCtx.Value(openAIResetExpiryKey{}).(time.Time); ok {
+				now := time.Now()
+				if !config.expiryDue(at, now) || !openAIResetAccountEnabled(account, now) {
+					return nil, infraerrors.Conflict("OPENAI_AUTO_RESET_EXPIRY_CANCELLED", "credit expiry trigger is no longer due")
+				}
+			}
+			if !config.Enabled || !account.IsActive() || !account.Schedulable {
 				return nil, infraerrors.Conflict("OPENAI_AUTO_RESET_DISABLED", "automatic credit reset is no longer enabled for this account")
 			}
 		}
@@ -520,6 +540,9 @@ func (s *OpenAIQuotaService) resetCredit(ctx context.Context, accountID int64, c
 			}
 			status := resp.StatusCode
 			if targeted {
+				if status == http.StatusTooManyRequests && ctx.Value(openAIExpiryProbeKey{}) == true {
+					return nil, openAIExpiryLimitError(resp.Header)
+				}
 				slog.Warn("openai_quota_targeted_reset_failed", "account_id", accountID, "status", status)
 				return nil, infraerrors.Newf(mapUpstreamStatus(status), "OPENAI_QUOTA_RESET_UPSTREAM_ERROR", "upstream returned %d", status)
 			}

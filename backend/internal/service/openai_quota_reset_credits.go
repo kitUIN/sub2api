@@ -28,6 +28,7 @@ type openAIRateLimitResetCreditDetailsPayload struct {
 }
 
 type openAIRateLimitResetCreditDetails struct {
+	expiryLimitErr       error
 	AvailableCount       *int
 	AvailableCreditCount int
 	CreditListPresent    bool

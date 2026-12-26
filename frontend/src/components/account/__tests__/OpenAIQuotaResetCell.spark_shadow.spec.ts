@@ -498,6 +498,18 @@ describe('OpenAIQuotaResetCell 自动用卡运行态', () => {
     wrapper.unmount()
   })
 
+  it('展示临期触发原因', () => {
+    const account = makeAccount({
+      extra: {
+        auto_reset_credit_enabled: true,
+        codex_auto_reset_credit_state: { status: 'success', trigger_window: 'expiry', available_count: 1 }
+      }
+    })
+    const wrapper = mount(OpenAIQuotaResetCell, { props: { account } })
+    expect(wrapper.get('[data-testid="auto-reset-credit-state"]').text()).toContain('admin.accounts.autoResetCredit.expiryLabel')
+    wrapper.unmount()
+  })
+
   it('开关关闭时不显示历史运行态', () => {
     const account = makeAccount({
       extra: {
