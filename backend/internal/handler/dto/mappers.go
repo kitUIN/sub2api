@@ -147,9 +147,15 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	if g == nil {
 		return nil
 	}
+	var weeklyConfig *service.WeeklyRateConfig
+	if g.Platform == service.PlatformOpenAI {
+		config := g.WeeklyRateConfig.Effective()
+		weeklyConfig = &config
+	}
 	out := &AdminGroup{
 		Group:                       groupFromServiceBase(g),
 		WeeklyRateMode:              g.WeeklyRateMode,
+		WeeklyRateConfig:            weeklyConfig,
 		WeeklyRate:                  g.WeeklyRate,
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,

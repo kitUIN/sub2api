@@ -101,6 +101,7 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		Platform:                        source.Platform,
 		RateMultiplier:                  source.RateMultiplier,
 		WeeklyRateMode:                  source.WeeklyRateMode,
+		WeeklyRateConfig:                source.WeeklyRateConfig,
 		PeakRateEnabled:                 source.PeakRateEnabled,
 		PeakStart:                       source.PeakStart,
 		PeakEnd:                         source.PeakEnd,

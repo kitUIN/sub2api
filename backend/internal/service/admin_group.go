@@ -450,6 +450,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if err := validateWeeklyRateMode(platform, input.WeeklyRateMode); err != nil {
 		return nil, err
 	}
+	weeklyConfig, err := normalizeWeeklyRateConfig(platform, WeeklyRateConfig{}, input.WeeklyRateConfig)
+	if err != nil {
+		return nil, err
+	}
 	// 固定账号 manifest 配置：账号绑定发生在创建之后，创建时无法校验成员关系，
 	// 拒绝开启并在创建后的编辑里配置。
 	if normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig).Enabled {
@@ -644,6 +648,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		VideoRateMultiplier:             videoRateMultiplier,
 		PeakRateEnabled:                 peakRateEnabled,
 		WeeklyRateMode:                  input.WeeklyRateMode,
+		WeeklyRateConfig:                weeklyConfig,
 		PeakStart:                       peakStart,
 		PeakEnd:                         peakEnd,
 		PeakRateMultiplier:              peakRateMultiplier,
@@ -851,13 +856,18 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.WeeklyRateMode != nil {
 		group.WeeklyRateMode = *input.WeeklyRateMode
-		group.WeeklyRate = nil
 	} else if group.Platform != PlatformOpenAI {
 		group.WeeklyRateMode = ""
 	}
 	if err := validateWeeklyRateMode(group.Platform, group.WeeklyRateMode); err != nil {
 		return nil, err
 	}
+	weeklyConfig, err := normalizeWeeklyRateConfig(group.Platform, group.WeeklyRateConfig, input.WeeklyRateConfig)
+	if err != nil {
+		return nil, err
+	}
+	group.WeeklyRateConfig = weeklyConfig
+	group.WeeklyRate = nil
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier <= 0 {
 			return nil, errors.New("rate_multiplier must be > 0")

@@ -262,6 +262,32 @@ describe("GroupsView OpenAI settings", () => {
     wrapper.unmount();
   });
 
+  it("isolates weekly editor changes until applied and drops stale quotes", async () => {
+    const wrapper = await openEditDialog({
+      ...sourceGroup, weekly_rate_mode: "weekend", rate_multiplier: 1.7,
+      weekly_rate: { status: "active", multiplier: 0.8123, remaining_percent: 65.1 },
+    });
+    const open = () => wrapper.get('[data-testid="open-weekly-editor"]').trigger("click");
+    await open();
+    await wrapper.get('[data-testid="night_percent"]').setValue(17);
+    await wrapper.get(".weekly-editor .btn-secondary").trigger("click");
+    expect(wrapper.text()).toContain("0.8123×");
+    await open();
+    expect((wrapper.get('[data-testid="night_percent"]').element as HTMLInputElement).value).toBe("25");
+    await wrapper.get('[data-testid="night_percent"]').setValue(0);
+    await wrapper.get('[data-testid="max_multiplier"]').setValue(1.56);
+    await wrapper.get('[data-testid="fallback"]').setValue(0.725);
+    await wrapper.get('[data-testid="apply-weekly-rate"]').trigger("click");
+    expect(wrapper.text()).not.toContain("0.8123×");
+    expect(updateGroup).not.toHaveBeenCalled();
+    expect(await submit(wrapper)).toMatchObject({
+      weekly_rate_mode: "weekend",
+      weekly_rate_config: { max_multiplier: 1.56, night_percent: 0, weekend_percent: 50 },
+      rate_multiplier: 0.725,
+    });
+    wrapper.unmount();
+  });
+
   it("shows the saved weekly quote and clears the mode when disabled", async () => {
     const wrapper = await openEditDialog({
       ...sourceGroup, weekly_rate_mode: "weekend", rate_multiplier: 1.7,

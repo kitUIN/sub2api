@@ -32,6 +32,8 @@ const (
 	FieldRateMultiplier = "rate_multiplier"
 	// FieldWeeklyRateMode holds the string denoting the weekly_rate_mode field in the database.
 	FieldWeeklyRateMode = "weekly_rate_mode"
+	// FieldWeeklyRateConfig holds the string denoting the weekly_rate_config field in the database.
+	FieldWeeklyRateConfig = "weekly_rate_config"
 	// FieldPeakRateEnabled holds the string denoting the peak_rate_enabled field in the database.
 	FieldPeakRateEnabled = "peak_rate_enabled"
 	// FieldPeakStart holds the string denoting the peak_start field in the database.
@@ -241,6 +243,7 @@ var Columns = []string{
 	FieldI18n,
 	FieldRateMultiplier,
 	FieldWeeklyRateMode,
+	FieldWeeklyRateConfig,
 	FieldPeakRateEnabled,
 	FieldPeakStart,
 	FieldPeakEnd,
@@ -349,6 +352,8 @@ var (
 	DefaultWeeklyRateMode string
 	// WeeklyRateModeValidator is a validator for the "weekly_rate_mode" field. It is called by the builders before save.
 	WeeklyRateModeValidator func(string) error
+	// DefaultWeeklyRateConfig holds the default value on creation for the "weekly_rate_config" field.
+	DefaultWeeklyRateConfig domain.WeeklyRateConfig
 	// DefaultPeakRateEnabled holds the default value on creation for the "peak_rate_enabled" field.
 	DefaultPeakRateEnabled bool
 	// DefaultPeakStart holds the default value on creation for the "peak_start" field.

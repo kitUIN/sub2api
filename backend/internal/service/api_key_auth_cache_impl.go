@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 30 // v30: group weekly_rate_mode, never the computed quote
+const apiKeyAuthSnapshotVersion = 31 // v31: per-group weekly_rate_config, never the computed quote
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -388,6 +388,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			SubscriptionType:                apiKey.Group.SubscriptionType,
 			RateMultiplier:                  apiKey.Group.RateMultiplier,
 			WeeklyRateMode:                  apiKey.Group.WeeklyRateMode,
+			WeeklyRateConfig:                apiKey.Group.WeeklyRateConfig,
 			DailyLimitUSD:                   apiKey.Group.DailyLimitUSD,
 			WeeklyLimitUSD:                  apiKey.Group.WeeklyLimitUSD,
 			MonthlyLimitUSD:                 apiKey.Group.MonthlyLimitUSD,
@@ -496,6 +497,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			SubscriptionType:                snapshot.Group.SubscriptionType,
 			RateMultiplier:                  snapshot.Group.RateMultiplier,
 			WeeklyRateMode:                  snapshot.Group.WeeklyRateMode,
+			WeeklyRateConfig:                snapshot.Group.WeeklyRateConfig,
 			DailyLimitUSD:                   snapshot.Group.DailyLimitUSD,
 			WeeklyLimitUSD:                  snapshot.Group.WeeklyLimitUSD,
 			MonthlyLimitUSD:                 snapshot.Group.MonthlyLimitUSD,

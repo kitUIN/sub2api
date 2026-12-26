@@ -10,6 +10,14 @@
       {{ t('admin.groups.weeklyRate.enable') }}
     </label>
     <p class="input-hint">{{ t('admin.groups.weeklyRate.hint') }}</p>
+    <button type="button" class="btn btn-secondary btn-sm mt-3" data-testid="open-weekly-editor" @click="open = true">
+      <Icon name="chart" size="sm" />{{ t('admin.groups.weeklyRate.open') }}
+    </button>
+    <BaseDialog v-if="open" :show="true" :title="t('admin.groups.weeklyRate.open')" width="extra-wide"
+      :z-index="60" @close="open = false">
+      <WeeklyRateEditor embedded :initial="{ weekly_rate_mode: mode, weekly_rate_config: config, rate_multiplier: fallback }"
+        :group="group" @cancel="open = false" @apply="apply" />
+    </BaseDialog>
     <div v-if="enabled" class="mt-3 space-y-3">
       <div v-if="quote?.status === 'active'" class="rounded-lg bg-teal-50 p-3 dark:bg-teal-900/20">
         <dl class="grid grid-cols-3 gap-2 text-xs text-gray-600 dark:text-gray-300">
@@ -23,7 +31,7 @@
           </div>
           <div>
             <dt>{{ t('admin.groups.weeklyRate.planned') }}</dt>
-            <dd class="mt-1 text-base font-medium tabular-nums">{{ percent(quote.planned_remaining_percent) }}</dd>
+            <dd class="mt-1 text-base font-medium tabular-nums">{{ percent(quote.planned_remaining_percent ?? 0) }}</dd>
           </div>
         </dl>
         <p v-if="resetTime" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
@@ -48,19 +56,32 @@
         </label>
         <p class="input-hint">{{ t('admin.groups.weeklyRate.schedule') }}</p>
       </div>
-      <p class="input-hint">{{ t('admin.groups.weeklyRate.policy') }}</p>
+      <p class="input-hint">{{ t('admin.groups.weeklyRate.policy', { min: config.min_multiplier, max: config.max_multiplier }) }}</p>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AdminGroup, WeeklyRateMode } from '@/types'
+import type { AdminGroup, WeeklyRateConfig, WeeklyRateMode } from '@/types'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import Icon from '@/components/icons/Icon.vue'
+import WeeklyRateEditor from './WeeklyRateEditor.vue'
+import { sameWeeklyConfig, type WeeklySettings } from './weeklyRate'
 
 const { t, locale } = useI18n()
 const props = defineProps<{ group?: AdminGroup }>()
 const mode = defineModel<WeeklyRateMode>({ required: true })
+const config = defineModel<WeeklyRateConfig>('config', { required: true })
+const fallback = defineModel<number>('fallback', { required: true })
+const open = ref(false)
+function apply(settings: WeeklySettings) {
+  mode.value = settings.weekly_rate_mode
+  config.value = settings.weekly_rate_config
+  fallback.value = settings.rate_multiplier
+  open.value = false
+}
 const enabled = computed({
   get: () => !!mode.value,
   set: (on: boolean) => { mode.value = on ? 'standard' : '' }
@@ -69,9 +90,11 @@ const weekend = computed({
   get: () => mode.value === 'weekend',
   set: (on: boolean) => { mode.value = on ? 'weekend' : 'standard' }
 })
-// The server snapshot describes the saved mode only.
+// Only show a quote while it matches the saved policy.
 const quote = computed(() =>
-  props.group?.weekly_rate_mode === mode.value ? props.group.weekly_rate : undefined
+  props.group?.weekly_rate_mode === mode.value && sameWeeklyConfig(config.value, props.group.weekly_rate_config) &&
+  (props.group.weekly_rate?.status === 'active' || props.group.rate_multiplier === fallback.value)
+    ? props.group.weekly_rate : undefined
 )
 const percent = (value?: number) => value == null ? '—' : `${value.toFixed(2)}%`
 const resetTime = computed(() => {

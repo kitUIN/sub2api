@@ -13,16 +13,18 @@ import (
 
 type OpenAIMessagesDispatchModelConfig = domain.OpenAIMessagesDispatchModelConfig
 type GroupCodexModelsManifestConfig = domain.GroupCodexModelsManifestConfig
+type WeeklyRateConfig = domain.WeeklyRateConfig
 type ReasoningEffortMapping = domain.ReasoningEffortMapping
 
 type Group struct {
-	ID             int64
-	Name           string
-	Description    string
-	I18n           GroupI18n // 名称与描述的界面语言译文；缺失的语言沿用 Name/Description
-	Platform       string
-	RateMultiplier float64
-	WeeklyRateMode string
+	ID               int64
+	Name             string
+	Description      string
+	I18n             GroupI18n // 名称与描述的界面语言译文；缺失的语言沿用 Name/Description
+	Platform         string
+	RateMultiplier   float64
+	WeeklyRateMode   string
+	WeeklyRateConfig WeeklyRateConfig `json:"-"`
 	// Only attached to a request or display snapshot. Never persist a quote.
 	WeeklyRate *WeeklyRateQuote `json:"-"`
 	// 高峰时段倍率：peak_rate_enabled 为 true 且当前时刻处于 [PeakStart, PeakEnd) 时，

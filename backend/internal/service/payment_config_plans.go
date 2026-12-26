@@ -110,7 +110,7 @@ func (s *PaymentConfigService) GetGroupInfoMap(ctx context.Context, plans []*dbe
 	}
 	rates := make([]Group, len(groups))
 	for i, g := range groups {
-		rates[i] = Group{ID: g.ID, Platform: g.Platform, RateMultiplier: g.RateMultiplier, WeeklyRateMode: g.WeeklyRateMode}
+		rates[i] = Group{ID: g.ID, Platform: g.Platform, RateMultiplier: g.RateMultiplier, WeeklyRateMode: g.WeeklyRateMode, WeeklyRateConfig: g.WeeklyRateConfig}
 	}
 	attachGroupListWeeklyRates(ctx, s.groupRepo, rates)
 	m := make(map[int64]PlanGroupInfo, len(groups))

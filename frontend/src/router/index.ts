@@ -486,6 +486,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/groups/:id/weekly-rate',
+    name: 'AdminGroupWeeklyRate',
+    component: () => import('@/views/admin/GroupWeeklyRateView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Dynamic weekly rate',
+      titleKey: 'admin.groups.weeklyRate.enable',
+      descriptionKey: 'admin.groups.weeklyRate.hint'
+    }
+  },
+  {
     path: '/admin/channels',
     redirect: '/admin/channels/pricing'
   },

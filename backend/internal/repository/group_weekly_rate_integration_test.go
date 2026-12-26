@@ -84,4 +84,19 @@ func TestWeeklyRateRequiresExactlyOneBoundAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, snapshots(), g.ID)
 	require.Equal(t, 2.0, requestGroup().DefaultRateMultiplier())
+
+	// Updating the group must change the auth projection, including intentional
+	// zeros, without changing the static rate or any account metadata.
+	saved, err := repo.GetByID(ctx, g.ID)
+	require.NoError(t, err)
+	config := saved.WeeklyRateConfig.Effective()
+	config.MaxMultiplier = 1.625
+	config.NightPercent = 0
+	saved.WeeklyRateConfig = config
+	require.NoError(t, repo.Update(ctx, saved))
+	reloaded, err := repo.GetByID(ctx, g.ID)
+	require.NoError(t, err)
+	require.Equal(t, config, reloaded.WeeklyRateConfig)
+	require.Equal(t, 1.625, requestGroup().DefaultRateMultiplier())
+	require.Equal(t, 99.0, snapshots()[g.ID]["codex_7d_used_percent"])
 }

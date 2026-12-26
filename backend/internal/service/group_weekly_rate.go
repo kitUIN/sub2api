@@ -13,8 +13,6 @@ const (
 	WeeklyRateStandard = "standard"
 	WeeklyRateWeekend  = "weekend"
 	weeklyRateWindow   = 7 * 24 * time.Hour
-	weeklyRateEarly    = 2 * time.Hour
-	weeklyRateFade     = 24 * time.Hour
 )
 
 var weeklyRateBeijing = time.FixedZone("UTC+8", 8*3600)
@@ -26,6 +24,36 @@ func validateWeeklyRateMode(platform, mode string) error {
 	return infraerrors.BadRequest("INVALID_WEEKLY_RATE_MODE", "weekly_rate_mode requires an OpenAI group and must be standard, weekend or empty")
 }
 
+// A missing object preserves the whole saved policy. An explicit object replaces it,
+// including legitimate zero weights, zero buffer or a disabled end-of-week taper.
+func normalizeWeeklyRateConfig(platform string, saved WeeklyRateConfig, next *WeeklyRateConfig) (WeeklyRateConfig, error) {
+	if platform != PlatformOpenAI {
+		if next != nil {
+			return WeeklyRateConfig{}, infraerrors.BadRequest("INVALID_WEEKLY_RATE_CONFIG", "weekly_rate_config requires an OpenAI group")
+		}
+		return WeeklyRateConfig{}, nil
+	}
+	if next == nil {
+		return saved, nil
+	}
+	c := *next
+	if !validWeeklyRateConfig(c) {
+		return WeeklyRateConfig{}, infraerrors.BadRequest("INVALID_WEEKLY_RATE_CONFIG", "invalid weekly rate limits, percentages, sensitivity or reset timing")
+	}
+	return c, nil
+}
+
+func validWeeklyRateConfig(c WeeklyRateConfig) bool {
+	percent := func(n float64) bool { return n >= 0 && n <= 100 }
+	precise := func(n float64) bool { return math.Round(n*10000)/10000 == n }
+	return c.MinMultiplier >= 0.001 && c.MinMultiplier <= 1 && precise(c.MinMultiplier) &&
+		c.MaxMultiplier >= 1 && c.MaxMultiplier <= 2 && precise(c.MaxMultiplier) &&
+		c.Sensitivity >= 0.1 && c.Sensitivity <= 5 &&
+		percent(c.BufferPercent) && percent(c.WeekendPercent) && percent(c.NightPercent) &&
+		c.EarlyFinishHours >= 0 && c.EarlyFinishHours <= 48 &&
+		c.FadeHours >= c.EarlyFinishHours && c.FadeHours <= 168
+}
+
 // WeeklyRateQuote is a per-request snapshot. Quota details are admin-only.
 type WeeklyRateQuote struct {
 	Status                  string     `json:"status"`
@@ -33,6 +61,7 @@ type WeeklyRateQuote struct {
 	RemainingPercent        float64    `json:"remaining_percent,omitempty"`
 	PlannedRemainingPercent float64    `json:"planned_remaining_percent,omitempty"`
 	ResetAt                 *time.Time `json:"reset_at,omitempty"`
+	QuotedAt                *time.Time `json:"quoted_at,omitempty"`
 }
 
 func (g *Group) weeklyRateEnabled() bool {
@@ -50,26 +79,27 @@ func (g *Group) DefaultRateMultiplier() float64 {
 }
 
 // Integrate the quota schedule between arbitrary instants. A weekday has 16
-// regular hours and 8 quarter-weight hours. Weekend days have a uniform rate,
+// regular hours and 8 low-usage hours. Weekend days have a uniform rate,
 // including 00:00–08:00. Weights only affect the plan, never the price directly.
-func weeklyPlannedRemaining(from, reset time.Time, weekendMode bool) float64 {
+func weeklyPlannedRemaining(from, reset time.Time, weekendMode bool, c WeeklyRateConfig) float64 {
 	if reset.Sub(from) >= weeklyRateWindow {
 		return 1
 	}
 	weekend := 1.0
 	if weekendMode {
-		weekend = 0.5
+		weekend = c.WeekendPercent / 100
 	}
+	night := c.NightPercent / 100
 	total := 0.0
 	for t := from.In(weeklyRateBeijing); t.Before(reset); {
 		midnight := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, weeklyRateBeijing)
 		next := midnight.Add(24 * time.Hour)
-		rate := 1.0 / 18
+		rate := 1.0 / (16 + 8*night)
 		if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
 			rate = weekend / 24
 		} else if t.Hour() < 8 {
 			next = midnight.Add(8 * time.Hour)
-			rate *= 0.25
+			rate *= night
 		}
 		if next.After(reset) {
 			next = reset
@@ -105,22 +135,33 @@ func (g *Group) quoteWeeklyRate(extra map[string]any, now time.Time) *WeeklyRate
 		return q
 	}
 
+	c := g.WeeklyRateConfig.Effective()
+	if !validWeeklyRateConfig(c) {
+		q.Status = "unavailable"
+		return q
+	}
 	weekend := g.WeeklyRateMode == WeeklyRateWeekend
-	planned := weeklyPlannedRemaining(now, reset, weekend)
-	tail := weeklyPlannedRemaining(reset.Add(-weeklyRateEarly), reset, weekend)
-	// Finishing up to two hours early is normal. Keep both schedules anchored
-	// at 100% at cycle start and charge 1x everywhere between them.
+	planned := weeklyPlannedRemaining(now, reset, weekend, c)
+	grace := time.Duration(c.EarlyFinishHours * float64(time.Hour))
+	tail := weeklyPlannedRemaining(reset.Add(-grace), reset, weekend, c)
+	// Both schedules start at 100%. The interval between them is billed at 1x.
 	early := math.Max(0, (planned-tail)/(1-tail))
 	actual := (100 - used) / 100
 	reference := math.Min(planned, math.Max(early, actual))
-	buffer := math.Min(0.05, planned)
-	rate := math.Min(2, math.Max(0.001, (reference+buffer)/(actual+buffer)))
-	if rate > 1 {
-		// Fade only the premium. A slow group can still use its remaining quota.
-		share := math.Min(1, math.Max(0, float64(left-weeklyRateEarly)/float64(weeklyRateFade-weeklyRateEarly)))
-		rate = 1 + (rate-1)*share
+	buffer := math.Min(c.BufferPercent/100, planned)
+	rate := math.Pow((reference+buffer)/(actual+buffer), c.Sensitivity)
+	rate = math.Min(c.MaxMultiplier, math.Max(c.MinMultiplier, rate))
+	// Fade only the premium. Equal endpoints mean a step, including 0/0 (off).
+	if rate > 1 && left.Hours() < c.FadeHours {
+		if left <= grace {
+			rate = 1
+		} else {
+			share := (left.Hours() - c.EarlyFinishHours) / (c.FadeHours - c.EarlyFinishHours)
+			rate = 1 + (rate-1)*share
+		}
 	}
 	q.Status = "active"
+	q.QuotedAt = &now
 	q.Multiplier = math.Round(rate*10000) / 10000
 	q.RemainingPercent = 100 - used
 	q.PlannedRemainingPercent = planned * 100

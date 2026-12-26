@@ -1,0 +1,158 @@
+<template>
+  <div class="weekly-editor text-sm text-gray-900 dark:text-gray-100">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0">
+        <h1 v-if="group?.name" class="break-words text-xl font-semibold">{{ group.name }}</h1>
+        <p v-if="embedded" class="input-hint">{{ t(k + 'applyHint') }}</p>
+        <p v-else class="input-hint">
+          {{ t(k + 'current') }} · <b>{{ group?.weekly_rate?.multiplier ?? initial.rate_multiplier }}×</b>
+          <span v-if="group?.weekly_rate?.status === 'active'" class="text-teal-600 dark:text-teal-400"> · {{ t(k + 'active') }}</span>
+          <span v-else> · {{ t(k + 'standby') }}</span>
+        </p>
+      </div>
+      <div class="flex gap-2">
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="saving" @click="emit('cancel')">
+          {{ t('common.cancel') }}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" :disabled="saving || !valid"
+          data-testid="apply-weekly-rate" @click="apply">
+          {{ saving ? t('common.saving') : embedded ? t(k + 'apply') : t('common.save') }}
+        </button>
+      </div>
+    </div>
+    <div class="weekly-columns grid items-start gap-4">
+      <fieldset :disabled="saving" class="card min-w-0 divide-y divide-gray-100 px-4 dark:divide-dark-700 sm:px-5">
+        <div class="space-y-3 py-4">
+          <label class="flex cursor-pointer items-center justify-between gap-2 font-semibold">
+            {{ t(k + 'enable') }}
+            <input v-model="enabled" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600"
+              data-testid="editor-enabled" />
+          </label>
+          <p v-if="!enabled" class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'offHint') }}</p>
+          <p v-else-if="group?.weekly_rate && group.weekly_rate.status !== 'active'"
+            class="rounded-lg bg-amber-50 p-2 text-xs leading-5 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+            {{ t(k + group.weekly_rate.status) }}
+          </p>
+          <p v-else class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'hint') }}</p>
+          <label class="flex items-center justify-between gap-2 text-xs font-medium">
+            {{ t(k + 'fallback') }}
+            <span class="relative w-28">
+              <input v-model.number="fallback" type="number" min="0.001" max="999999.9999" step="0.0001"
+                class="input py-1.5 pl-3 pr-8 tabular-nums" :class="{ 'input-error': !validFallback }" data-testid="fallback" />
+              <span class="input-unit">×</span>
+            </span>
+          </label>
+          <p v-if="!validFallback" class="input-error-text" role="alert">{{ t(k + 'invalidFallback') }}</p>
+        </div>
+        <div v-for="section in sections" :key="section.title" class="space-y-2.5 py-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-semibold">{{ t(k + section.title) }}</h2>
+            <button v-if="section.title === 'limits'" type="button" data-testid="defaults"
+              class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+              @click="config = weeklyConfig()">{{ t(k + 'defaults') }}</button>
+            <label v-if="section.title === 'allocation'" class="flex cursor-pointer items-center gap-1.5 text-xs font-medium">
+              <input :checked="enabled && weekend" type="checkbox" @change="weekend = !weekend" class="rounded border-gray-300 text-primary-600"
+                data-testid="editor-weekend" :disabled="!enabled" />
+              {{ t(k + 'weekend') }}
+            </label>
+          </div>
+          <div class="grid grid-cols-2 gap-x-3 gap-y-2.5">
+            <label v-for="key in section.fields" :key="key" class="min-w-0 text-xs text-gray-600 dark:text-gray-300">
+              {{ t(k + key) }}
+              <span class="relative mt-1 block">
+                <input v-model.number="config[key]" type="number" :min="fieldRanges[key][0]" :max="fieldRanges[key][1]"
+                  :step="fieldRanges[key][2] === '×' ? '0.0001' : 'any'" :data-testid="key"
+                  :disabled="key === 'weekend_percent' && (!enabled || !weekend) && validField(key, config[key])"
+                  class="input py-1.5 pl-3 pr-7 tabular-nums" :class="{ 'input-error': !validField(key, config[key]) }"
+                  :aria-invalid="!validField(key, config[key])" />
+                <span class="input-unit">{{ fieldRanges[key][2] }}</span>
+              </span>
+              <span v-if="!validField(key, config[key])" class="input-error-text block" role="alert">
+                {{ t(k + 'range') }} {{ fieldRanges[key][0] }} – {{ fieldRanges[key][1] }}
+                {{ fieldRanges[key][2] === '×' ? t(k + 'precision') : '' }}
+              </span>
+            </label>
+          </div>
+          <p v-if="section.title === 'timing' && !validTiming" class="input-error-text" role="alert">
+            {{ t(k + 'invalidTiming') }}
+          </p>
+          <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + section.title + 'Hint') }}</p>
+          <p v-if="section.title === 'allocation' && validConfig" class="text-xs font-medium text-teal-700 dark:text-teal-400">
+            {{ t(k + 'daily', { weekday: (100 / days).toFixed(2), weekend: (100 * weight / days).toFixed(2) }) }}
+          </p>
+        </div>
+      </fieldset>
+      <div class="min-w-0">
+        <p v-if="!valid" role="alert" class="mb-2 text-xs text-red-500">{{ t(k + 'lastValid') }}</p>
+        <WeeklyRatePreview :key="group?.weekly_rate?.quoted_at" :config="previewConfig" :weekend="weekend && enabled"
+          :fallback="validFallback ? fallback : initial.rate_multiplier" :quote="group?.weekly_rate" />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AdminGroup, WeeklyRateConfig } from '@/types'
+import { fieldRanges, validField, weeklyConfig, sameWeeklyConfig, type WeeklySettings } from './weeklyRate'
+import WeeklyRatePreview from './WeeklyRatePreview.vue'
+
+const props = defineProps<{
+  initial: WeeklySettings
+  group?: AdminGroup
+  saving?: boolean
+  embedded?: boolean
+}>()
+const emit = defineEmits<{ apply: [settings: WeeklySettings]; cancel: []; dirty: [value: boolean] }>()
+const { t } = useI18n()
+const k = 'admin.groups.weeklyRate.'
+const sections = [
+  { title: 'limits', fields: ['min_multiplier', 'max_multiplier', 'sensitivity', 'buffer_percent'] },
+  { title: 'allocation', fields: ['night_percent', 'weekend_percent'] },
+  { title: 'timing', fields: ['early_finish_hours', 'fade_hours'] }
+] as const
+const enabled = ref(!!props.initial.weekly_rate_mode)
+const weekend = ref(props.initial.weekly_rate_mode === 'weekend')
+const mode = computed(() => !enabled.value ? '' : weekend.value ? 'weekend' : 'standard')
+const fallback = ref(props.initial.rate_multiplier)
+const config = ref(weeklyConfig(props.initial.weekly_rate_config))
+const previewConfig = ref(weeklyConfig(config.value))
+const weight = computed(() => enabled.value && weekend.value ? config.value.weekend_percent / 100 : 1)
+const days = computed(() => 5 + 2 * weight.value)
+const validFallback = computed(() => Number.isFinite(fallback.value) && fallback.value >= 0.001 &&
+  fallback.value <= 999999.9999 && Math.round(fallback.value * 10000) / 10000 === fallback.value)
+const validTiming = computed(() => config.value.fade_hours >= config.value.early_finish_hours)
+const validConfig = computed(() => validTiming.value &&
+  (Object.keys(fieldRanges) as (keyof WeeklyRateConfig)[]).every(key => validField(key, config.value[key])))
+const valid = computed(() => validConfig.value && validFallback.value)
+watch(config, value => {
+  if (validConfig.value) previewConfig.value = weeklyConfig(value)
+}, { deep: true })
+
+watch(() => mode.value !== props.initial.weekly_rate_mode || fallback.value !== props.initial.rate_multiplier ||
+  !sameWeeklyConfig(config.value, props.initial.weekly_rate_config), dirty => emit('dirty', dirty))
+
+function apply() {
+  if (!valid.value || props.saving) return
+  emit('apply', {
+    weekly_rate_mode: mode.value,
+    weekly_rate_config: weeklyConfig(config.value),
+    rate_multiplier: fallback.value
+  })
+}
+</script>
+
+<style scoped>
+.weekly-editor {
+  container-type: inline-size;
+}
+@container (min-width: 820px) {
+  .weekly-columns {
+    grid-template-columns: minmax(310px, 34%) minmax(0, 1fr);
+  }
+}
+.input-unit {
+  @apply pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400;
+}
+</style>

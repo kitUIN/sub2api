@@ -126,6 +126,20 @@ func (_c *GroupCreate) SetNillableWeeklyRateMode(v *string) *GroupCreate {
 	return _c
 }
 
+// SetWeeklyRateConfig sets the "weekly_rate_config" field.
+func (_c *GroupCreate) SetWeeklyRateConfig(v domain.WeeklyRateConfig) *GroupCreate {
+	_c.mutation.SetWeeklyRateConfig(v)
+	return _c
+}
+
+// SetNillableWeeklyRateConfig sets the "weekly_rate_config" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableWeeklyRateConfig(v *domain.WeeklyRateConfig) *GroupCreate {
+	if v != nil {
+		_c.SetWeeklyRateConfig(*v)
+	}
+	return _c
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_c *GroupCreate) SetPeakRateEnabled(v bool) *GroupCreate {
 	_c.mutation.SetPeakRateEnabled(v)
@@ -1121,6 +1135,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultWeeklyRateMode
 		_c.mutation.SetWeeklyRateMode(v)
 	}
+	if _, ok := _c.mutation.WeeklyRateConfig(); !ok {
+		v := group.DefaultWeeklyRateConfig
+		_c.mutation.SetWeeklyRateConfig(v)
+	}
 	if _, ok := _c.mutation.PeakRateEnabled(); !ok {
 		v := group.DefaultPeakRateEnabled
 		_c.mutation.SetPeakRateEnabled(v)
@@ -1321,6 +1339,9 @@ func (_c *GroupCreate) check() error {
 		if err := group.WeeklyRateModeValidator(v); err != nil {
 			return &ValidationError{Name: "weekly_rate_mode", err: fmt.Errorf(`ent: validator failed for field "Group.weekly_rate_mode": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.WeeklyRateConfig(); !ok {
+		return &ValidationError{Name: "weekly_rate_config", err: errors.New(`ent: missing required field "Group.weekly_rate_config"`)}
 	}
 	if _, ok := _c.mutation.PeakRateEnabled(); !ok {
 		return &ValidationError{Name: "peak_rate_enabled", err: errors.New(`ent: missing required field "Group.peak_rate_enabled"`)}
@@ -1571,6 +1592,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.WeeklyRateMode(); ok {
 		_spec.SetField(group.FieldWeeklyRateMode, field.TypeString, value)
 		_node.WeeklyRateMode = value
+	}
+	if value, ok := _c.mutation.WeeklyRateConfig(); ok {
+		_spec.SetField(group.FieldWeeklyRateConfig, field.TypeJSON, value)
+		_node.WeeklyRateConfig = value
 	}
 	if value, ok := _c.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
@@ -2079,6 +2104,18 @@ func (u *GroupUpsert) SetWeeklyRateMode(v string) *GroupUpsert {
 // UpdateWeeklyRateMode sets the "weekly_rate_mode" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateWeeklyRateMode() *GroupUpsert {
 	u.SetExcluded(group.FieldWeeklyRateMode)
+	return u
+}
+
+// SetWeeklyRateConfig sets the "weekly_rate_config" field.
+func (u *GroupUpsert) SetWeeklyRateConfig(v domain.WeeklyRateConfig) *GroupUpsert {
+	u.Set(group.FieldWeeklyRateConfig, v)
+	return u
+}
+
+// UpdateWeeklyRateConfig sets the "weekly_rate_config" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateWeeklyRateConfig() *GroupUpsert {
+	u.SetExcluded(group.FieldWeeklyRateConfig)
 	return u
 }
 
@@ -3272,6 +3309,20 @@ func (u *GroupUpsertOne) SetWeeklyRateMode(v string) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateWeeklyRateMode() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateWeeklyRateMode()
+	})
+}
+
+// SetWeeklyRateConfig sets the "weekly_rate_config" field.
+func (u *GroupUpsertOne) SetWeeklyRateConfig(v domain.WeeklyRateConfig) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetWeeklyRateConfig(v)
+	})
+}
+
+// UpdateWeeklyRateConfig sets the "weekly_rate_config" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateWeeklyRateConfig() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateWeeklyRateConfig()
 	})
 }
 
@@ -4802,6 +4853,20 @@ func (u *GroupUpsertBulk) SetWeeklyRateMode(v string) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateWeeklyRateMode() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateWeeklyRateMode()
+	})
+}
+
+// SetWeeklyRateConfig sets the "weekly_rate_config" field.
+func (u *GroupUpsertBulk) SetWeeklyRateConfig(v domain.WeeklyRateConfig) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetWeeklyRateConfig(v)
+	})
+}
+
+// UpdateWeeklyRateConfig sets the "weekly_rate_config" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateWeeklyRateConfig() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateWeeklyRateConfig()
 	})
 }
 

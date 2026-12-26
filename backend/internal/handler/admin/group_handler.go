@@ -41,6 +41,22 @@ func (h *GroupHandler) GetLiveCapability(c *gin.Context) {
 	response.Success(c, result)
 }
 
+// A supplied config is a full replacement. Leave absent or null numeric
+// fields outside the allowed range so they cannot silently turn into zero.
+type weeklyRateConfigRequest service.WeeklyRateConfig
+
+func (r *weeklyRateConfigRequest) UnmarshalJSON(data []byte) error {
+	c := service.WeeklyRateConfig{
+		BufferPercent: -1, WeekendPercent: -1, NightPercent: -1,
+		EarlyFinishHours: -1, FadeHours: -1,
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		return err
+	}
+	*r = weeklyRateConfigRequest(c)
+	return nil
+}
+
 type optionalLimitField struct {
 	set   bool
 	value *float64
@@ -191,6 +207,7 @@ type CreateGroupRequest struct {
 	Platform                  string                        `json:"platform" binding:"omitempty,group_platform"`
 	RateMultiplier            float64                       `json:"rate_multiplier"`
 	WeeklyRateMode            string                        `json:"weekly_rate_mode"`
+	WeeklyRateConfig          *weeklyRateConfigRequest      `json:"weekly_rate_config"`
 	IsExclusive               bool                          `json:"is_exclusive"`
 	SubscriptionType          string                        `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
 	DailyLimitUSD             optionalLimitField            `json:"daily_limit_usd"`
@@ -270,6 +287,7 @@ type UpdateGroupRequest struct {
 	Platform                  string                         `json:"platform" binding:"omitempty,group_platform"`
 	RateMultiplier            *float64                       `json:"rate_multiplier"`
 	WeeklyRateMode            *string                        `json:"weekly_rate_mode"`
+	WeeklyRateConfig          *weeklyRateConfigRequest       `json:"weekly_rate_config"`
 	IsExclusive               *bool                          `json:"is_exclusive"`
 	Status                    string                         `json:"status" binding:"omitempty,oneof=active inactive"`
 	SubscriptionType          string                         `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
@@ -681,6 +699,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		Platform:                        req.Platform,
 		RateMultiplier:                  req.RateMultiplier,
 		WeeklyRateMode:                  req.WeeklyRateMode,
+		WeeklyRateConfig:                (*service.WeeklyRateConfig)(req.WeeklyRateConfig),
 		IsExclusive:                     req.IsExclusive,
 		SubscriptionType:                req.SubscriptionType,
 		DailyLimitUSD:                   req.DailyLimitUSD.ToServiceInput(),
@@ -831,6 +850,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		Platform:                        req.Platform,
 		RateMultiplier:                  req.RateMultiplier,
 		WeeklyRateMode:                  req.WeeklyRateMode,
+		WeeklyRateConfig:                (*service.WeeklyRateConfig)(req.WeeklyRateConfig),
 		IsExclusive:                     req.IsExclusive,
 		Status:                          req.Status,
 		SubscriptionType:                req.SubscriptionType,

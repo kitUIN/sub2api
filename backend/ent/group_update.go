@@ -138,6 +138,20 @@ func (_u *GroupUpdate) SetNillableWeeklyRateMode(v *string) *GroupUpdate {
 	return _u
 }
 
+// SetWeeklyRateConfig sets the "weekly_rate_config" field.
+func (_u *GroupUpdate) SetWeeklyRateConfig(v domain.WeeklyRateConfig) *GroupUpdate {
+	_u.mutation.SetWeeklyRateConfig(v)
+	return _u
+}
+
+// SetNillableWeeklyRateConfig sets the "weekly_rate_config" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableWeeklyRateConfig(v *domain.WeeklyRateConfig) *GroupUpdate {
+	if v != nil {
+		_u.SetWeeklyRateConfig(*v)
+	}
+	return _u
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_u *GroupUpdate) SetPeakRateEnabled(v bool) *GroupUpdate {
 	_u.mutation.SetPeakRateEnabled(v)
@@ -1673,6 +1687,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.WeeklyRateMode(); ok {
 		_spec.SetField(group.FieldWeeklyRateMode, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.WeeklyRateConfig(); ok {
+		_spec.SetField(group.FieldWeeklyRateConfig, field.TypeJSON, value)
+	}
 	if value, ok := _u.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
 	}
@@ -2429,6 +2446,20 @@ func (_u *GroupUpdateOne) SetWeeklyRateMode(v string) *GroupUpdateOne {
 func (_u *GroupUpdateOne) SetNillableWeeklyRateMode(v *string) *GroupUpdateOne {
 	if v != nil {
 		_u.SetWeeklyRateMode(*v)
+	}
+	return _u
+}
+
+// SetWeeklyRateConfig sets the "weekly_rate_config" field.
+func (_u *GroupUpdateOne) SetWeeklyRateConfig(v domain.WeeklyRateConfig) *GroupUpdateOne {
+	_u.mutation.SetWeeklyRateConfig(v)
+	return _u
+}
+
+// SetNillableWeeklyRateConfig sets the "weekly_rate_config" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableWeeklyRateConfig(v *domain.WeeklyRateConfig) *GroupUpdateOne {
+	if v != nil {
+		_u.SetWeeklyRateConfig(*v)
 	}
 	return _u
 }
@@ -3997,6 +4028,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.WeeklyRateMode(); ok {
 		_spec.SetField(group.FieldWeeklyRateMode, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.WeeklyRateConfig(); ok {
+		_spec.SetField(group.FieldWeeklyRateConfig, field.TypeJSON, value)
 	}
 	if value, ok := _u.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)

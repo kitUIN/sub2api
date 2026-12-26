@@ -38,7 +38,7 @@ func TestWeeklyRateMatchesSevenDaySchedule(t *testing.T) {
 		var previous float64
 		for minute := 1; minute <= 10080; minute++ {
 			now := reset.Add(-time.Duration(minute) * time.Minute)
-			planned := weeklyPlannedRemaining(now, reset, mode == WeeklyRateWeekend)
+			planned := weeklyPlannedRemaining(now, reset, mode == WeeklyRateWeekend, g.WeeklyRateConfig.Effective())
 			require.Greater(t, planned, previous)
 			previous = planned
 			q := g.quoteWeeklyRate(weeklyRateExtra(reset, 100*(1-planned)), now)
@@ -52,7 +52,7 @@ func TestWeeklyRateBeijingQuotaAllocation(t *testing.T) {
 	monday := time.Date(2026, 12, 21, 0, 0, 0, 0, weeklyRateBeijing).UTC()
 	saturday := monday.Add(5 * 24 * time.Hour)
 	quota := func(at time.Time, hours int, weekend bool) float64 {
-		return weeklyPlannedRemaining(at, at.Add(time.Duration(hours)*time.Hour), weekend)
+		return weeklyPlannedRemaining(at, at.Add(time.Duration(hours)*time.Hour), weekend, WeeklyRateConfig{}.Effective())
 	}
 	for _, weekend := range []bool{false, true} {
 		weekday := quota(monday, 24, weekend)
@@ -65,6 +65,58 @@ func TestWeeklyRateBeijingQuotaAllocation(t *testing.T) {
 			ratio = 0.5
 		}
 		require.InDelta(t, ratio, weekendDay/weekday, 1e-12)
+	}
+}
+
+func TestWeeklyRateCustomSchedule(t *testing.T) {
+	reset := time.Date(2026, 12, 28, 0, 0, 0, 0, weeklyRateBeijing)
+	c := WeeklyRateConfig{MinMultiplier: 0.2, MaxMultiplier: 1.8, Sensitivity: 2, EarlyFinishHours: 4, FadeHours: 84}
+	g := Group{Platform: PlatformOpenAI, WeeklyRateMode: WeeklyRateWeekend, WeeklyRateConfig: c}
+	for _, tc := range []struct{ hoursLeft, used, planned, rate float64 }{
+		{168, 0, 100, 1}, {84, 50, 35, 0.49}, {60, 90, 15, 1.56},
+		{48, 99, 0, 0.2}, {1, 95, 0, 0.2},
+	} {
+		now := reset.Add(-time.Duration(tc.hoursLeft) * time.Hour)
+		q := g.quoteWeeklyRate(weeklyRateExtra(reset, tc.used), now)
+		require.Equal(t, "active", q.Status)
+		require.Equal(t, now, *q.QuotedAt)
+		require.InDelta(t, tc.planned, q.PlannedRemainingPercent, 1e-10)
+		require.Equal(t, tc.rate, q.Multiplier)
+	}
+	g.WeeklyRateConfig.FadeHours, g.WeeklyRateConfig.EarlyFinishHours = 0, 0
+	require.Equal(t, 1.8, g.quoteWeeklyRate(weeklyRateExtra(reset, 90), reset.Add(-60*time.Hour)).Multiplier)
+	g.WeeklyRateConfig.BufferPercent = 10
+	require.Equal(t, 0.5625, g.quoteWeeklyRate(weeklyRateExtra(reset, 50), reset.Add(-84*time.Hour)).Multiplier)
+
+	// Weekend hours stay uniform even with zero night quota.
+	c.WeekendPercent = 25
+	saturday := reset.Add(-48 * time.Hour)
+	require.InDelta(t, 0.25/5.5/3, weeklyPlannedRemaining(saturday, saturday.Add(8*time.Hour), true, c), 1e-12)
+	require.Zero(t, weeklyPlannedRemaining(reset, reset.Add(8*time.Hour), true, c))
+}
+
+func TestWeeklyRateConfigValidation(t *testing.T) {
+	base := WeeklyRateConfig{}.Effective()
+	require.True(t, validWeeklyRateConfig(base))
+	_, err := normalizeWeeklyRateConfig(PlatformAnthropic, WeeklyRateConfig{}, &base)
+	require.Error(t, err)
+	for _, change := range []func(*WeeklyRateConfig){
+		func(c *WeeklyRateConfig) { c.MinMultiplier = 0 },
+		func(c *WeeklyRateConfig) { c.MinMultiplier = 0.00101 },
+		func(c *WeeklyRateConfig) { c.MaxMultiplier = 2.1 },
+		func(c *WeeklyRateConfig) { c.MaxMultiplier = 0.9 },
+		func(c *WeeklyRateConfig) { c.Sensitivity = 0 },
+		func(c *WeeklyRateConfig) { c.BufferPercent = -1 },
+		func(c *WeeklyRateConfig) { c.WeekendPercent = 101 },
+		func(c *WeeklyRateConfig) { c.NightPercent = math.NaN() },
+		func(c *WeeklyRateConfig) { c.EarlyFinishHours = 49; c.FadeHours = 50 },
+		func(c *WeeklyRateConfig) { c.FadeHours = 1 },
+		func(c *WeeklyRateConfig) { c.FadeHours = 169 },
+	} {
+		bad := base
+		change(&bad)
+		_, err := normalizeWeeklyRateConfig(PlatformOpenAI, base, &bad)
+		require.Error(t, err)
 	}
 }
 
@@ -115,6 +167,8 @@ func TestWeeklyRateRequestSnapshotAndPersonalOverrideCache(t *testing.T) {
 	ctx := t.Context()
 	key := profitAuthTestAPIKey()
 	key.Group.WeeklyRateMode = WeeklyRateWeekend
+	key.Group.WeeklyRateConfig = WeeklyRateConfig{}.Effective()
+	key.Group.WeeklyRateConfig.NightPercent = 7
 	id := key.Group.ID
 	reset := time.Now().Add(84 * time.Hour)
 	groups := &weeklyRateRepoStub{data: map[int64]map[string]any{id: weeklyRateExtra(reset, 99)}}
@@ -129,6 +183,7 @@ func TestWeeklyRateRequestSnapshotAndPersonalOverrideCache(t *testing.T) {
 		return k
 	}
 	first := get()
+	require.Equal(t, key.Group.WeeklyRateConfig, first.Group.WeeklyRateConfig)
 	require.Equal(t, 2.0, first.Group.DefaultRateMultiplier())
 	require.Equal(t, 0.06, first.Group.RateMultiplier)
 	repo := &userGroupRateResolverRepoStub{}
@@ -223,19 +278,32 @@ func TestWeeklyRateSettlesDifferentPricesOnOneKey(t *testing.T) {
 func TestWeeklyRateAdminRoundTrip(t *testing.T) {
 	repo := &groupRepoStubForAdmin{createID: 11}
 	svc := &adminServiceImpl{groupRepo: repo}
+	c := WeeklyRateConfig{}.Effective()
+	c.WeekendPercent = 0
+	c.MaxMultiplier = 1.625
 	created, err := svc.CreateGroup(t.Context(), &CreateGroupInput{
-		Name: "weekly", Platform: PlatformOpenAI, RateMultiplier: 1.7, WeeklyRateMode: WeeklyRateWeekend,
+		Name: "weekly", Platform: PlatformOpenAI, RateMultiplier: 1.7, WeeklyRateMode: WeeklyRateWeekend, WeeklyRateConfig: &c,
 	})
 	require.NoError(t, err)
 	require.Equal(t, WeeklyRateWeekend, created.WeeklyRateMode)
 	require.Equal(t, WeeklyRateWeekend, cloneGroupForDuplicate(created, "copy").WeeklyRateMode)
+	require.Equal(t, c, cloneGroupForDuplicate(created, "copy").WeeklyRateConfig)
 	repo.getByID = created
 	updated, err := svc.UpdateGroup(t.Context(), created.ID, &UpdateGroupInput{Name: "renamed"})
 	require.NoError(t, err)
 	require.Equal(t, WeeklyRateWeekend, updated.WeeklyRateMode)
+	require.Equal(t, c, updated.WeeklyRateConfig)
+	c.NightPercent = 15
+	updated, err = svc.UpdateGroup(t.Context(), created.ID, &UpdateGroupInput{WeeklyRateConfig: &c})
+	require.NoError(t, err)
+	require.Equal(t, c, updated.WeeklyRateConfig)
 	updated, err = svc.UpdateGroup(t.Context(), created.ID, &UpdateGroupInput{WeeklyRateMode: ptrString("")})
 	require.NoError(t, err)
 	require.Empty(t, updated.WeeklyRateMode)
 	require.Nil(t, updated.WeeklyRate)
 	require.Equal(t, 1.7, updated.DefaultRateMultiplier())
+	require.Equal(t, c, updated.WeeklyRateConfig)
+	updated, err = svc.UpdateGroup(t.Context(), created.ID, &UpdateGroupInput{WeeklyRateMode: ptrString(WeeklyRateStandard)})
+	require.NoError(t, err)
+	require.Equal(t, c, updated.WeeklyRateConfig)
 }

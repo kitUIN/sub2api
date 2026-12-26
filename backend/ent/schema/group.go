@@ -56,6 +56,10 @@ func (Group) Fields() []ent.Field {
 			MaxLen(16).
 			Default("").
 			Comment("OpenAI 单账号七天动态倍率，空值关闭，standard 常规，weekend 周末低配额"),
+		field.JSON("weekly_rate_config", domain.WeeklyRateConfig{}).
+			Default(domain.WeeklyRateConfig{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("OpenAI 单账号七天配额计划与动态倍率参数"),
 		// 高峰时段倍率（added by migration 158）
 		field.Bool("peak_rate_enabled").
 			Default(false).

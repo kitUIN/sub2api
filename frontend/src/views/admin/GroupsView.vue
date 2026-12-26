@@ -275,6 +275,12 @@
               </div>
             </div>
             <span v-else class="text-sm text-gray-700 dark:text-gray-300">{{ value }}x</span>
+            <RouterLink
+              v-if="row.platform === 'openai' && !authStore.isSimpleMode"
+              :to="{ name: 'AdminGroupWeeklyRate', params: { id: row.id } }"
+              class="block whitespace-nowrap text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+              @click.stop
+            >{{ t("admin.groups.weeklyRate.open") }}</RouterLink>
           </template>
 
           <template #cell-is_exclusive="{ value }">
@@ -612,6 +618,8 @@
         <WeeklyRateSettings
           v-if="createForm.platform === 'openai'"
           v-model="createForm.weekly_rate_mode"
+          v-model:config="createForm.weekly_rate_config"
+          v-model:fallback="createForm.rate_multiplier"
         />
         <div>
           <label class="input-label">{{
@@ -622,7 +630,7 @@
           <input
             v-model.number="createForm.rate_multiplier"
             type="number"
-            step="0.001"
+            step="0.0001"
             min="0.001"
             required
             class="input"
@@ -2224,6 +2232,8 @@
         <WeeklyRateSettings
           v-if="editForm.platform === 'openai'"
           v-model="editForm.weekly_rate_mode"
+          v-model:config="editForm.weekly_rate_config"
+          v-model:fallback="editForm.rate_multiplier"
           :group="editingGroup"
         />
         <div>
@@ -2235,7 +2245,7 @@
           <input
             v-model.number="editForm.rate_multiplier"
             type="number"
-            step="0.001"
+            step="0.0001"
             min="0.001"
             required
             class="input"
@@ -4237,6 +4247,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { RouterLink } from "vue-router";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
@@ -4274,6 +4285,7 @@ import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
+import { weeklyConfig, sameWeeklyConfig } from "@/components/admin/group/weeklyRate";
 import WeeklyRateSettings from "@/components/admin/group/WeeklyRateSettings.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
@@ -4925,6 +4937,7 @@ const createForm = reactive({
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
   weekly_rate_mode: "" as WeeklyRateMode,
+  weekly_rate_config: weeklyConfig(),
   is_exclusive: false,
   subscription_type: "standard" as SubscriptionType,
   daily_limit_usd: null as number | null,
@@ -5294,6 +5307,7 @@ const editForm = reactive({
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
   weekly_rate_mode: "" as WeeklyRateMode,
+  weekly_rate_config: weeklyConfig(),
   is_exclusive: false,
   status: "active" as "active" | "inactive",
   subscription_type: "standard" as SubscriptionType,
@@ -5497,6 +5511,7 @@ const editPricingPreviewForm = computed(() => {
     editForm.platform === "openai" &&
     editForm.weekly_rate_mode &&
     group?.weekly_rate_mode === editForm.weekly_rate_mode &&
+    sameWeeklyConfig(editForm.weekly_rate_config, group.weekly_rate_config) &&
     group.weekly_rate?.status === "active"
   ) {
     return { ...editForm, rate_multiplier: group.weekly_rate.multiplier };
@@ -5795,6 +5810,7 @@ const closeCreateModal = () => {
   createForm.platform = "anthropic";
   createForm.rate_multiplier = 1.0;
   createForm.weekly_rate_mode = "";
+  createForm.weekly_rate_config = weeklyConfig();
   createForm.is_exclusive = false;
   createForm.subscription_type = "standard";
   createForm.daily_limit_usd = null;
@@ -5943,6 +5959,7 @@ const handleCreateGroup = async () => {
     const requestData = {
       ...createGroupForm,
       weekly_rate_mode: createForm.platform === "openai" ? createForm.weekly_rate_mode : "" as const,
+      weekly_rate_config: createForm.platform === "openai" && !authStore.isSimpleMode ? createForm.weekly_rate_config : undefined,
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
@@ -6093,6 +6110,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.platform = group.platform;
   editForm.rate_multiplier = group.rate_multiplier;
   editForm.weekly_rate_mode = group.weekly_rate_mode ?? "";
+  editForm.weekly_rate_config = weeklyConfig(group.weekly_rate_config);
   editForm.is_exclusive = group.is_exclusive;
   editForm.status = group.status;
   editForm.subscription_type = group.subscription_type || "standard";
@@ -6298,6 +6316,7 @@ const handleUpdateGroup = async () => {
     const payload = {
       ...editForm,
       weekly_rate_mode: editForm.platform === "openai" ? editForm.weekly_rate_mode : "" as const,
+      weekly_rate_config: editForm.platform === "openai" && !authStore.isSimpleMode ? editForm.weekly_rate_config : undefined,
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,

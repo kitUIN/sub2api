@@ -643,7 +643,19 @@ export interface Group {
 
 export type WeeklyRateMode = '' | 'standard' | 'weekend'
 
+export interface WeeklyRateConfig {
+  min_multiplier: number
+  max_multiplier: number
+  sensitivity: number
+  buffer_percent: number
+  weekend_percent: number
+  night_percent: number
+  early_finish_hours: number
+  fade_hours: number
+}
+
 export interface WeeklyRateQuote {
+  quoted_at?: string
   status: 'active' | 'account' | 'snapshot' | 'exhausted' | 'unavailable'
   multiplier: number
   remaining_percent?: number
@@ -653,6 +665,7 @@ export interface WeeklyRateQuote {
 
 export interface AdminGroup extends Group {
   weekly_rate_mode?: WeeklyRateMode
+  weekly_rate_config?: WeeklyRateConfig
   weekly_rate?: WeeklyRateQuote
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
@@ -863,6 +876,7 @@ export interface CreateGroupRequest {
   audio_stt_price_per_hour?: number | null
   peak_rate_enabled?: boolean
   weekly_rate_mode?: WeeklyRateMode
+  weekly_rate_config?: WeeklyRateConfig
   peak_start?: string
   peak_end?: string
   peak_rate_multiplier?: number
@@ -934,6 +948,7 @@ export interface UpdateGroupRequest {
   audio_stt_price_per_hour?: number | null
   peak_rate_enabled?: boolean
   weekly_rate_mode?: WeeklyRateMode
+  weekly_rate_config?: WeeklyRateConfig
   peak_start?: string
   peak_end?: string
   peak_rate_multiplier?: number
