@@ -2,6 +2,7 @@ package dto
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,31 @@ func TestWeeklyRatePublicAndAdminViews(t *testing.T) {
 	require.Equal(t, 0.7321, admin.WeeklyRate.Multiplier)
 	require.Equal(t, 76.0, admin.WeeklyRate.RemainingPercent)
 	require.Nil(t, admin.WeeklyRatePolicy)
+}
+
+func TestWeeklyRateSnapshotContainsOnlyPreviewInputs(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	reset := now.Add(14 * time.Hour)
+	g := &service.Group{Platform: service.PlatformOpenAI, WeeklyRateMode: service.WeeklyRateStandard,
+		WeeklyRate: &service.WeeklyRateQuote{Status: "active", RemainingPercent: 39.75, ResetAt: &reset,
+			QuotedAt: &now, PlannedRemainingPercent: 12, Multiplier: 0.3}}
+	for _, remaining := range []float64{39.75, 0} {
+		if remaining == 0 {
+			g.WeeklyRate.Status = "exhausted"
+			g.WeeklyRate.RemainingPercent = 0
+		}
+		m := marshalToMap(t, GroupFromService(g))
+		require.NotContains(t, m, "weekly_rate")
+		require.NotContains(t, m, "weekly_rate_preview")
+		require.Equal(t, map[string]any{
+			"remaining_percent": remaining, "reset_at": reset.Format(time.RFC3339), "quoted_at": now.Format(time.RFC3339),
+		}, m["weekly_rate_policy"].(map[string]any)["snapshot"])
+	}
+	g.WeeklyRateMode = ""
+	g.WeeklyRate = nil
+	g.WeeklyRatePreview = &service.WeeklyRateSnapshot{RemainingPercent: 50, ResetAt: reset, QuotedAt: now}
+	require.NotContains(t, marshalToMap(t, GroupFromService(g)), "weekly_rate_preview")
+	require.Equal(t, g.WeeklyRatePreview, GroupFromServiceAdmin(g).WeeklyRatePreview)
 }
 
 func TestWeeklyRatePolicyUsesOnlyEnabledGroupRules(t *testing.T) {

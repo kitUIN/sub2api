@@ -58,10 +58,20 @@ describe('weekly rate simulation', () => {
     expect(validField('night_percent', 101)).toBe(false)
   })
 
-  it('anchors a preview to the quote timestamp and uses a sample without a valid snapshot', () => {
+  it('uses the current countdown with the last known usage and rejects stale or malformed windows', () => {
     expect(previewScenario({ status: 'active', multiplier: 0.7698, remaining_percent: 46,
       reset_at: '2026-12-28T03:30:00Z', quoted_at: '2026-12-25T02:30:00Z'
-    })).toMatchObject({ hours: 73, used: 54, account: true })
+    }, Date.parse('2026-12-25T04:00:00Z'))).toMatchObject({ hours: 71.5, used: 54, account: true })
+    const now = Date.parse('2026-12-27T11:00:00Z')
+    const window = { quoted_at: '2026-12-27T05:00:00Z', reset_at: '2026-12-28T03:30:00Z' }
+    expect(previewScenario({ ...window, remaining_percent: 0 }, now)).toMatchObject({ used: 100, hours: 16.5, account: true })
+    expect(previewScenario({ ...window, status: 'exhausted', multiplier: 1.2 }, now)).toMatchObject({ used: 100, account: true })
+    expect(previewScenario({ ...window, remaining_percent: 100 }, now)).toMatchObject({ used: 0, account: true })
+    expect(previewScenario({ ...window, remaining_percent: 36 }, Date.parse(window.reset_at)).account).toBe(false)
+    expect(previewScenario({ ...window, remaining_percent: 36, quoted_at: 'broken' }, now).account).toBe(false)
+    expect(previewScenario({ ...window, remaining_percent: 36, reset_at: '2027-01-10T00:00:00Z' }, now).account).toBe(false)
+    expect(previewScenario({ ...window, remaining_percent: 110 }, now).account).toBe(false)
+    expect(previewScenario({ ...window, status: 'snapshot', multiplier: 1.3, remaining_percent: 50 }, now).account).toBe(false)
     expect(previewScenario({ status: 'account', multiplier: 0.85 }).account).toBe(false)
     expect(previewScenario().account).toBe(false)
   })

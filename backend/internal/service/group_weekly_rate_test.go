@@ -163,6 +163,35 @@ func (r *weeklyRateRepoStub) WeeklyRateSnapshots(_ context.Context, _ []int64) (
 	return r.data, r.err
 }
 
+func TestWeeklyRatePreviewDoesNotActivateFixedGroups(t *testing.T) {
+	reset := time.Now().Add(time.Hour).UTC()
+	repo := &weeklyRateRepoStub{data: map[int64]map[string]any{
+		1: weeklyRateExtra(reset, 32.7),
+		2: weeklyRateExtra(reset, 101),
+		3: weeklyRateExtra(reset.Add(-2*time.Hour), 80),
+	}}
+	fixed := &Group{ID: 1, Platform: PlatformOpenAI, RateMultiplier: 1.3}
+	exhausted := &Group{ID: 2, Platform: PlatformOpenAI, RateMultiplier: 1.4, WeeklyRateMode: WeeklyRateWeekend}
+	stale := &Group{ID: 3, Platform: PlatformOpenAI, RateMultiplier: 1.5, WeeklyRateMode: WeeklyRateStandard}
+	attachWeeklyRates(t.Context(), repo, fixed)
+	require.Zero(t, repo.calls)
+	loadWeeklyRates(t.Context(), repo, true, fixed, exhausted, stale)
+	require.Equal(t, 1, repo.calls)
+	require.Nil(t, fixed.WeeklyRate)
+	require.Nil(t, fixed.PublicWeeklyRatePolicy())
+	require.Equal(t, 1.3, fixed.DefaultRateMultiplier())
+	require.NotNil(t, fixed.WeeklyRatePreview)
+	require.InDelta(t, 67.3, fixed.WeeklyRatePreview.RemainingPercent, 1e-10)
+	require.True(t, fixed.WeeklyRatePreview.ResetAt.Equal(reset))
+	require.NotNil(t, exhausted.PublicWeeklyRatePolicy().Snapshot)
+	require.Zero(t, exhausted.PublicWeeklyRatePolicy().Snapshot.RemainingPercent)
+	require.Equal(t, 1.4, exhausted.DefaultRateMultiplier())
+	require.Nil(t, stale.PublicWeeklyRatePolicy().Snapshot)
+	repo.data = nil
+	loadWeeklyRates(t.Context(), repo, true, fixed)
+	require.Nil(t, fixed.WeeklyRatePreview)
+}
+
 func TestWeeklyRateRequestSnapshotAndPersonalOverrideCache(t *testing.T) {
 	ctx := t.Context()
 	key := profitAuthTestAPIKey()

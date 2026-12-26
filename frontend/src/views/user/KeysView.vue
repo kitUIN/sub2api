@@ -22,7 +22,7 @@
               :options="statusFilterOptions"
               @update:model-value="onStatusFilterChange"
             />
-            <WeeklyRateInfo general />
+            <WeeklyRateInfo general :groups="groups" :preferred-group-id="Number(filterGroupId)" />
           </div>
           <EndpointPopover
             v-if="publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0"
@@ -51,7 +51,7 @@
       <template #actions>
         <div class="flex justify-end gap-3">
           <button
-            @click="loadApiKeys"
+            @click="refreshKeys"
             :disabled="loading"
             class="btn btn-secondary"
             :title="t('common.refresh')"
@@ -2113,10 +2113,14 @@ function formatResetTime(resetAt: string | null): string {
   return `${mins}m`
 }
 
-onMounted(() => {
-  loadSavedColumns()
+function refreshKeys() {
   loadApiKeys()
   loadGroups()
+}
+
+onMounted(() => {
+  loadSavedColumns()
+  refreshKeys()
   loadUserGroupRates()
   loadPublicSettings()
   document.addEventListener('click', closeGroupSelector)

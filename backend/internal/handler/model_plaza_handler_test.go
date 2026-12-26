@@ -26,6 +26,17 @@ func plazaGroups() []service.PlazaGroup {
 	}
 }
 
+func TestWeeklyRatePlazaSnapshotRequiresSignIn(t *testing.T) {
+	policy := &service.WeeklyRatePolicy{Weekend: true, Snapshot: &service.WeeklyRateSnapshot{RemainingPercent: 35}}
+	groups := []service.PlazaGroup{{ID: 1, WeeklyRatePolicy: policy}}
+	anonymous := filterPlazaVisibleGroups(groups, nil, false)
+	require.True(t, anonymous[0].WeeklyRatePolicy.Weekend)
+	require.Nil(t, anonymous[0].WeeklyRatePolicy.Snapshot)
+	signedIn := filterPlazaVisibleGroups(groups, map[int64]struct{}{}, false)
+	require.Equal(t, 35.0, signedIn[0].WeeklyRatePolicy.Snapshot.RemainingPercent)
+	require.Empty(t, filterPlazaVisibleGroups(groups, map[int64]struct{}{}, true))
+}
+
 func TestFilterPlazaVisibleGroups_AnonymousSeesOnlyNonExclusive(t *testing.T) {
 	// 匿名(allowedExclusive == nil):仅非专属分组;订阅型公开分组照常可见(橱窗语义)。
 	visible := filterPlazaVisibleGroups(plazaGroups(), nil, false)
@@ -302,6 +313,6 @@ func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		require.Equal(t, origin, w.Header().Get("Access-Control-Allow-Origin"))
 		// 共享缓存需同时按来源与语言区分，否则 A 来源的响应可能被复用给 B。
-		require.Equal(t, []string{"Origin", "Accept-Language"}, w.Header().Values("Vary"))
+		require.Equal(t, []string{"Origin", "Accept-Language", "Authorization"}, w.Header().Values("Vary"))
 	}
 }

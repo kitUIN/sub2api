@@ -47,7 +47,11 @@ func (s *adminServiceImpl) ListGroups(ctx context.Context, page, pageSize int, p
 	if err != nil {
 		return nil, 0, err
 	}
-	attachGroupListWeeklyRates(ctx, s.groupRepo, groups)
+	previewGroups := make([]*Group, len(groups))
+	for i := range groups {
+		previewGroups[i] = &groups[i]
+	}
+	loadWeeklyRates(ctx, s.groupRepo, true, previewGroups...)
 	return groups, result.Total, nil
 }
 
@@ -79,7 +83,7 @@ func (s *adminServiceImpl) GetGroup(ctx context.Context, id int64) (*Group, erro
 	if err := s.validateSimpleModeGroupAccess(group); err != nil {
 		return nil, err
 	}
-	attachWeeklyRates(ctx, s.groupRepo, group)
+	loadWeeklyRates(ctx, s.groupRepo, true, group)
 	return group, nil
 }
 
@@ -731,7 +735,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		group.AccountCount = int64(len(accountIDsToCopy))
 	}
 
-	attachWeeklyRates(ctx, s.groupRepo, group)
+	loadWeeklyRates(ctx, s.groupRepo, true, group)
 	return group, nil
 }
 
@@ -868,6 +872,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	group.WeeklyRateConfig = weeklyConfig
 	group.WeeklyRate = nil
+	group.WeeklyRatePreview = nil
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier <= 0 {
 			return nil, errors.New("rate_multiplier must be > 0")
@@ -1240,7 +1245,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
-	attachWeeklyRates(ctx, s.groupRepo, group)
+	loadWeeklyRates(ctx, s.groupRepo, true, group)
 	return group, nil
 }
 

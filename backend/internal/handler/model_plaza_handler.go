@@ -156,6 +156,10 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	// 广场可匿名访问，分组文案随请求语言变化，提示中间缓存按语言区分。
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
 	c.Writer.Header().Add("Vary", "Accept-Language")
+	c.Writer.Header().Add("Vary", "Authorization")
+	if authed {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	out := toLocalizedModelPlazaGroups(visible, userRates, c.GetHeader("Accept-Language"))
 	response.Success(c, modelPlazaResponse{
 		Description: rt.Description,
@@ -181,6 +185,12 @@ func filterPlazaVisibleGroups(
 			if _, ok := allowedGroups[g.ID]; !ok {
 				continue
 			}
+		}
+		// Anonymous visitors can inspect rules without receiving the live quota.
+		if allowedGroups == nil && g.WeeklyRatePolicy != nil && g.WeeklyRatePolicy.Snapshot != nil {
+			rules := *g.WeeklyRatePolicy
+			rules.Snapshot = nil
+			g.WeeklyRatePolicy = &rules
 		}
 		visible = append(visible, g)
 	}

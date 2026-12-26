@@ -84,8 +84,8 @@
           </p>
         </div>
       </fieldset>
-      <WeeklyRatePreview :key="group?.weekly_rate?.quoted_at" :config="previewConfig" :weekend="weekend"
-        :fallback="validFallback ? fallback : initial.rate_multiplier" :quote="group?.weekly_rate" :embedded="embedded">
+      <WeeklyRatePreview :key="group?.id" :config="previewConfig" :weekend="weekend"
+        :fallback="validFallback ? fallback : initial.rate_multiplier" :snapshot="group?.weekly_rate ?? group?.weekly_rate_preview" :embedded="embedded">
         <p v-if="!valid" role="alert" class="text-xs text-red-500">{{ t(k + 'lastValid') }}</p>
       </WeeklyRatePreview>
     </div>

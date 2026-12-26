@@ -655,7 +655,14 @@ export interface WeeklyRateConfig {
   fade_hours: number
 }
 
+export interface WeeklyRateSnapshot {
+  remaining_percent: number
+  reset_at: string
+  quoted_at: string
+}
+
 export interface WeeklyRatePolicy {
+  snapshot?: WeeklyRateSnapshot
   weekend: boolean
   config: WeeklyRateConfig
   fallback_multiplier?: number
@@ -674,6 +681,7 @@ export interface AdminGroup extends Group {
   weekly_rate_mode?: WeeklyRateMode
   weekly_rate_config?: WeeklyRateConfig
   weekly_rate?: WeeklyRateQuote
+  weekly_rate_preview?: WeeklyRateSnapshot
   // 管理端的 name / description 始终是原字段，各语言译文另放在 i18n 里
   i18n?: GroupI18n
   force_openai_fast: boolean

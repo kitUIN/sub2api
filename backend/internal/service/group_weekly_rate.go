@@ -54,7 +54,7 @@ func validWeeklyRateConfig(c WeeklyRateConfig) bool {
 		c.FadeHours >= c.EarlyFinishHours && c.FadeHours <= 168
 }
 
-// WeeklyRateQuote is a per-request snapshot. Quota details are admin-only.
+// WeeklyRateQuote is the internal quote used for billing and admin diagnostics.
 type WeeklyRateQuote struct {
 	Status                  string     `json:"status"`
 	Multiplier              float64    `json:"multiplier"`
@@ -69,11 +69,28 @@ func (g *Group) weeklyRateEnabled() bool {
 		(g.WeeklyRateMode == WeeklyRateStandard || g.WeeklyRateMode == WeeklyRateWeekend)
 }
 
-// WeeklyRatePolicy is the public pricing rule, without an account or live quota snapshot.
+// WeeklyRateSnapshot contains only the values needed to seed a group preview.
+// Explicit zero remaining means exhaustion, not a missing reading.
+type WeeklyRateSnapshot struct {
+	RemainingPercent float64   `json:"remaining_percent"`
+	ResetAt          time.Time `json:"reset_at"`
+	QuotedAt         time.Time `json:"quoted_at"`
+}
+
+func (q *WeeklyRateQuote) snapshot() *WeeklyRateSnapshot {
+	if q == nil || (q.Status != "active" && q.Status != "exhausted") || q.ResetAt == nil || q.QuotedAt == nil {
+		return nil
+	}
+	return &WeeklyRateSnapshot{RemainingPercent: q.RemainingPercent, ResetAt: *q.ResetAt, QuotedAt: *q.QuotedAt}
+}
+
+// WeeklyRatePolicy exposes the group rules and, for signed-in users, the latest
+// valid quota reading. Never include the underlying account or its metadata.
 type WeeklyRatePolicy struct {
-	Weekend            bool             `json:"weekend"`
-	Config             WeeklyRateConfig `json:"config"`
-	FallbackMultiplier float64          `json:"fallback_multiplier"`
+	Weekend            bool                `json:"weekend"`
+	Config             WeeklyRateConfig    `json:"config"`
+	FallbackMultiplier float64             `json:"fallback_multiplier"`
+	Snapshot           *WeeklyRateSnapshot `json:"snapshot,omitempty"`
 }
 
 func (g *Group) PublicWeeklyRatePolicy() *WeeklyRatePolicy {
@@ -88,6 +105,7 @@ func (g *Group) PublicWeeklyRatePolicy() *WeeklyRatePolicy {
 		Weekend:            g.WeeklyRateMode == WeeklyRateWeekend,
 		Config:             c,
 		FallbackMultiplier: g.RateMultiplier,
+		Snapshot:           g.WeeklyRate.snapshot(),
 	}
 }
 
@@ -152,6 +170,7 @@ func (g *Group) quoteWeeklyRate(extra map[string]any, now time.Time) *WeeklyRate
 		}
 	}
 	q.ResetAt = &reset
+	q.QuotedAt = &now
 	if used >= 100 {
 		q.Status = "exhausted"
 		return q
@@ -183,7 +202,6 @@ func (g *Group) quoteWeeklyRate(extra map[string]any, now time.Time) *WeeklyRate
 		}
 	}
 	q.Status = "active"
-	q.QuotedAt = &now
 	q.Multiplier = math.Round(rate*10000) / 10000
 	q.RemainingPercent = 100 - used
 	q.PlannedRemainingPercent = planned * 100
@@ -197,9 +215,18 @@ type weeklyRateReader interface {
 }
 
 func attachWeeklyRates(ctx context.Context, repo GroupRepository, groups ...*Group) {
+	loadWeeklyRates(ctx, repo, false, groups...)
+}
+
+// Admin editors can preview a fixed-rate group before enabling dynamic pricing.
+// Keep the preview separate from the quote and batch the lookup for paged lists.
+func loadWeeklyRates(ctx context.Context, repo GroupRepository, adminPreview bool, groups ...*Group) {
 	var ids []int64
+	eligible := func(g *Group) bool {
+		return g.weeklyRateEnabled() || (adminPreview && g != nil && g.Platform == PlatformOpenAI)
+	}
 	for _, g := range groups {
-		if g.weeklyRateEnabled() {
+		if eligible(g) {
 			ids = append(ids, g.ID)
 		}
 	}
@@ -217,7 +244,15 @@ func attachWeeklyRates(ctx context.Context, repo GroupRepository, groups ...*Gro
 	}
 	now := time.Now()
 	for _, g := range groups {
+		if !eligible(g) {
+			continue
+		}
+		g.WeeklyRatePreview = nil
 		if !g.weeklyRateEnabled() {
+			g.WeeklyRate = nil
+			if ok && err == nil {
+				g.WeeklyRatePreview = g.quoteWeeklyRate(snapshots[g.ID], now).snapshot()
+			}
 			continue
 		}
 		if !ok || err != nil {

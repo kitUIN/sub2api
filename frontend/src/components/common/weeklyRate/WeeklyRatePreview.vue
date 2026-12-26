@@ -1,8 +1,8 @@
 <template>
-  <div v-if="publicExample" class="col-span-full flex flex-wrap items-center justify-between gap-2 text-xs">
+  <div v-if="userView" class="col-span-full flex flex-wrap items-center justify-between gap-2 text-xs">
     <span class="min-w-0 flex-1 leading-5 text-gray-600 dark:text-gray-300">
-      {{ showCharts ? t('common.weeklyRate.pricing') : t('common.weeklyRate.example', {
-        reset: beijingTime(reset).slice(0, 16).replace('T', ' ')
+      {{ showCharts ? t('common.weeklyRate.pricing') : t('common.weeklyRate.scenario', {
+        source: sourceLabel, reset: beijingTime(reset).slice(0, 16).replace('T', ' ')
       }) }}
     </span>
     <button type="button" class="btn btn-secondary btn-sm shrink-0" data-testid="weekly-example-toggle"
@@ -16,18 +16,22 @@
     <header class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
         <h2 class="font-semibold">{{ t(k + 'preview') }}</h2>
-        <span class="rounded-md bg-gray-100 px-2 py-1 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300">
-          {{ t(k + (usingSnapshot ? 'fromAccount' : 'demo')) }}
+        <span class="rounded-md px-2 py-1 text-xs" data-testid="scenario-source"
+          :class="usingSnapshot ? 'bg-teal-50 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300' : 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'">
+          {{ sourceLabel }}
         </span>
       </div>
-      <button type="button" class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
-        data-testid="restore-scenario" @click="restore">
+      <button type="button" class="text-xs font-medium text-primary-600 hover:underline disabled:cursor-default disabled:opacity-50 disabled:no-underline dark:text-primary-400"
+        data-testid="restore-scenario" :disabled="!manual && basePrice === 8" @click="restore">
         {{ t(k + (source.account ? 'restoreAccount' : 'restoreExample')) }}
       </button>
     </header>
+    <p v-if="usingSnapshot" class="text-xs text-gray-500 dark:text-gray-400" data-testid="scenario-as-of">
+      {{ t(k + 'asOf', { time: readTime }) }}
+    </p>
     <div class="flex flex-wrap items-end gap-3">
       <label class="min-w-0 flex-[2_1_13rem]">
-        <span class="mb-1 block text-xs">{{ t(publicExample ? 'common.weeklyRate.exampleReset' : k + 'resets') }}</span>
+        <span class="mb-1 block text-xs">{{ t(usingSnapshot ? k + 'resets' : 'common.weeklyRate.exampleReset') }}</span>
         <input type="datetime-local" step="1" :value="beijingTime(reset)" class="input min-w-0 px-2 py-1.5"
           data-testid="scenario-reset" @change="changeReset" />
       </label>
@@ -39,7 +43,7 @@
     </div>
     <div class="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl bg-gray-50 p-3 dark:bg-dark-900 sm:grid-cols-4">
       <div v-for="item in metrics" :key="item.key">
-        <div class="text-xs text-gray-500 dark:text-gray-400">{{ t(k + item.key) }}</div>
+        <div class="text-xs text-gray-500 dark:text-gray-400">{{ t(k + (item.key === 'estimate' && rate == null && displayRate != null ? 'fallback' : item.key)) }}</div>
         <div class="mt-0.5 break-all text-lg font-semibold tracking-tight" :class="item.color"
           :data-testid="'metric-' + item.key">{{ item.value }}</div>
       </div>
@@ -107,30 +111,31 @@
       </div>
       <div class="mt-3 flex flex-wrap justify-between gap-2 text-xs">
         <span>{{ t(k + 'corridor') }} {{ percentTick(point.early) }} – {{ percentTick(point.planned) }}</span>
-        <button type="button" class="font-medium text-primary-600 hover:underline dark:text-primary-400"
-          :disabled="point.planned === 0" data-testid="on-plan" @click="used = (1 - point.planned) * 100">
+        <button type="button" class="font-medium text-primary-600 hover:underline disabled:cursor-default disabled:opacity-50 disabled:no-underline dark:text-primary-400"
+          :disabled="point.planned === 0 || used === (1 - point.planned) * 100" data-testid="on-plan" @click="used = (1 - point.planned) * 100">
           {{ t(k + 'onPlan') }}
         </button>
       </div>
     </div>
     <p v-if="rate == null" class="text-xs text-amber-700 dark:text-amber-400">
-      <template v-if="publicExample">
+      <template v-if="userView && !usingSnapshot">
         {{ t('common.weeklyRate.empty') }} <b v-if="fallback != null">{{ fallback }}×</b>
       </template>
-      <template v-else>{{ t(k + 'exhausted') }} {{ t(k + 'standby') }} · {{ fallback }}×</template>
+      <template v-else>{{ t(k + 'exhausted') }} <span v-if="fallback != null">{{ t(k + 'standby') }} · {{ fallback }}×</span></template>
     </p>
     <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'previewHint') }}</p>
   </section>
   <slot name="parameters" :show-charts="showCharts" />
   <WeeklyRateRules class="col-span-full" :embedded="embedded" :config="config" :weekend="weekend"
-    :point="point" :hours="hours" :used="used" :fallback="fallback" :public-example="publicExample"
+    :point="point" :hours="hours" :used="used" :fallback="fallback" :user-view="userView" :using-snapshot="usingSnapshot"
     :price-formula="rate == null ? '' : `${usd(basePrice)} × ${rate} ≈ ${usd(rate * basePrice)}`" />
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useIntervalFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
-import type { WeeklyRateConfig, WeeklyRateQuote } from '@/types'
+import type { WeeklyRateConfig, WeeklyRateQuote, WeeklyRateSnapshot } from '@/types'
 import { beijingTime, hour, parseBeijing, previewScenario, week, weeklyPlan } from './weeklyRate'
 import Icon from '@/components/icons/Icon.vue'
 import WeeklyRateChart from './WeeklyRateChart.vue'
@@ -140,27 +145,42 @@ const props = defineProps<{
   config: WeeklyRateConfig
   weekend: boolean
   fallback?: number
-  publicExample?: boolean
-  quote?: WeeklyRateQuote
+  userView?: boolean
+  snapshot?: WeeklyRateQuote | WeeklyRateSnapshot
   embedded?: boolean
 }>()
 const { t } = useI18n()
 const k = 'admin.groups.weeklyRate.'
 const showCharts = ref(true)
-const source = props.publicExample
-  ? { reset: parseBeijing('2026-12-28T11:30'), hours: 73, used: 54, account: false }
-  : previewScenario(props.quote)
-const reset = ref(source.reset)
-const hours = ref(source.hours)
-const used = ref(source.used)
+const now = ref(Date.now())
+const source = computed(() => previewScenario(props.snapshot, now.value))
+// A manual trial freezes its own time and usage. Ticks and incoming readings
+// only update the live view, never a scenario the user is exploring.
+type Scenario = Pick<ReturnType<typeof previewScenario>, 'reset' | 'hours' | 'used'>
+const manual = ref<Scenario>()
+const scenario = computed(() => manual.value ?? source.value)
+function trialField(field: keyof Scenario) {
+  return computed({
+    get: () => scenario.value[field],
+    set: (value: number) => { manual.value = { ...scenario.value, [field]: value } }
+  })
+}
+const reset = trialField('reset')
+const hours = trialField('hours')
+const used = trialField('used')
+useIntervalFn(() => {
+  if (source.value.account) now.value = Date.now()
+}, 1000)
+watch(() => props.snapshot, () => { now.value = Date.now() })
 const basePrice = ref(8)
 const display = ref('rate')
 const minutes = computed({
   get: () => Math.max(1, Math.round(hours.value * 60)),
   set: (n: number) => { hours.value = Math.min(week * 60, Math.max(1, n)) / 60 }
 })
-const usingSnapshot = computed(() => source.account && reset.value === source.reset &&
-  hours.value === source.hours && used.value === source.used)
+const usingSnapshot = computed(() => !manual.value && source.value.account)
+const sourceLabel = computed(() => t(k + (usingSnapshot.value ? 'fromAccount' : 'demo')))
+const readTime = computed(() => source.value.quotedAt == null ? '' : beijingTime(source.value.quotedAt).replace('T', ' '))
 const selectedTime = computed(() => beijingTime(reset.value - hours.value * hour).slice(5, 16).replace('T', ' ') + ' UTC+8')
 const plan = computed(() => weeklyPlan(reset.value, props.weekend, props.config))
 const point = computed(() => plan.value.at(hours.value))
@@ -171,17 +191,17 @@ const usd = (n: number) => '$' + ((n > 0 && n < 0.000001) || n >= 1e7 ? n.toExpo
 const formatRate = (n: number) => display.value === 'rate' ? number(n) + '×' : usd(n * basePrice.value)
 const priceTick = (n: number) => display.value === 'usd' && n > 0
   ? '$' + Number((n * 2 * basePrice.value).toPrecision(4)).toString() : formatRate(n * 2)
+const displayRate = computed(() => rate.value ?? (usingSnapshot.value ? props.fallback : undefined))
 const metrics = computed(() => [
   { key: 'planned', value: percentTick(point.value.planned), color: 'text-teal-600 dark:text-teal-400' },
   { key: 'remaining', value: percentTick(1 - used.value / 100), color: 'text-amber-600 dark:text-amber-400' },
-  { key: 'estimate', value: rate.value == null ? '—' : rate.value + '×', color: 'text-violet-600 dark:text-violet-400' },
-  { key: 'price', value: rate.value == null ? '—' : usd(rate.value * basePrice.value), color: '' }
+  { key: 'estimate', value: displayRate.value == null ? '—' : displayRate.value + '×', color: 'text-violet-600 dark:text-violet-400' },
+  { key: 'price', value: displayRate.value == null ? '—' : usd(displayRate.value * basePrice.value), color: '' }
 ])
 
 function restore() {
-  reset.value = source.reset
-  hours.value = source.hours
-  used.value = source.used
+  now.value = Date.now()
+  manual.value = undefined
   basePrice.value = 8
 }
 function changeDuration(event: Event, isHours: boolean) {

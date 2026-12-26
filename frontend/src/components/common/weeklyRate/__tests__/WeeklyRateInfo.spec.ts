@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { nextTick } from 'vue'
@@ -20,6 +20,7 @@ function options(locale = 'zh') {
 const field = (name: string) => `[data-testid="${name}"]`
 
 describe('WeeklyRateInfo', () => {
+  afterEach(() => vi.useRealTimers())
   it('does not tag a fixed group as dynamic', () => {
     const view = mount(WeeklyRateInfo, { global: options() })
     expect(view.find('button').exists()).toBe(false)
@@ -93,6 +94,72 @@ describe('WeeklyRateInfo', () => {
     await view.get('[aria-label="Close modal"]').trigger('click')
     await view.get(field('weekly-rate-info')).trigger('click')
     expect(view.findAll('svg[role="img"]')).toHaveLength(2)
+    view.unmount()
+  })
+
+  it('counts down from now, keeps a manual scenario separate and restores the most recent reading', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-25T02:30:00Z'))
+    const snapshot = { remaining_percent: 37.5, reset_at: '2026-12-28T03:30:00Z', quoted_at: '2026-12-25T00:15:00Z' }
+    const policy = { weekend: true, config: weeklyConfig(), fallback_multiplier: 1.3, snapshot }
+    const view = mount(WeeklyRateInfo, { props: { policy, name: 'Pro' }, global: options() })
+    await view.get(field('weekly-rate-info')).trigger('click')
+    const input = (key: string) => view.get<HTMLInputElement>(field('scenario-' + key))
+    const label = () => view.get(field('scenario-source')).text()
+    expect(label()).toBe('当前分组数据')
+    expect(view.get(field('scenario-as-of')).text()).toContain('2026-12-25 08:15:00')
+    expect(view.get(field('metric-remaining')).text()).toBe('37.5%')
+    expect(input('percent').element.value).toBe('62.5')
+    expect(input('reset').element.value).toBe('2026-12-28T11:30')
+    expect(input('minutes').element.value).toBe('4380')
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(input('minutes').element.value).toBe('4379')
+    await input('minutes').setValue('3600')
+    await input('price').setValue('16')
+    await view.get(field('on-plan')).trigger('click')
+    expect(label()).toBe('模拟数据')
+    expect(view.get(field('metric-estimate')).text()).toBe('1×')
+    expect(input('price').element.value).toBe('16')
+    await vi.advanceTimersByTimeAsync(60000)
+    await view.setProps({ policy: { ...policy, snapshot: { ...snapshot, remaining_percent: 18 } } })
+    expect(input('minutes').element.value).toBe('3600')
+    expect(view.get(field('metric-estimate')).text()).toBe('1×')
+    await view.get(field('restore-scenario')).trigger('click')
+    expect(input('minutes').element.value).toBe('4378')
+    expect(input('percent').element.value).toBe('82')
+    expect(input('price').element.value).toBe('8')
+    expect(label()).toBe('当前分组数据')
+    await view.setProps({ policy: { ...policy, snapshot: { ...snapshot, remaining_percent: 0 } } })
+    expect(view.get(field('metric-remaining')).text()).toBe('0%')
+    expect(view.get(field('metric-estimate')).text()).toBe('1.3×')
+    expect(view.get(field('metric-price')).text()).toBe('$10.4')
+    expect(view.text()).toContain('使用固定倍率 · 1.3×')
+    expect(view.text()).not.toContain('模拟额度已用完')
+    vi.setSystemTime(new Date(snapshot.reset_at))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(label()).toBe('模拟数据')
+    view.unmount()
+  })
+
+  it('selects a live group for the general guide and switches the data with the selected policy', async () => {
+    const snapshot = { remaining_percent: 20, quoted_at: new Date().toISOString(),
+      reset_at: new Date(Date.now() + 3600000).toISOString() }
+    const groups = [
+      { id: 1, name: 'Fixed' },
+      { id: 2, name: 'Inactive', weekly_rate_policy: { weekend: false, config: weeklyConfig() } },
+      { id: 3, name: 'Current', weekly_rate_policy: { weekend: true, config: weeklyConfig(), snapshot } }
+    ]
+    const view = mount(WeeklyRateInfo, { props: { general: true, groups }, global: options() })
+    await view.get(field('weekly-rate-info')).trigger('click')
+    const picker = view.get<HTMLSelectElement>(field('weekly-group'))
+    expect(picker.element.value).toBe('3')
+    expect(picker.findAll('option')).toHaveLength(2)
+    expect(view.get(field('metric-remaining')).text()).toBe('20%')
+    await picker.setValue('2')
+    expect(view.get(field('scenario-source')).text()).toBe('模拟数据')
+    expect(view.get(field('policy-weekend')).text()).toBe('已禁用')
+    await picker.setValue('3')
+    expect(view.get(field('scenario-source')).text()).toBe('当前分组数据')
     view.unmount()
   })
 

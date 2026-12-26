@@ -158,6 +158,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		WeeklyRateMode:              g.WeeklyRateMode,
 		WeeklyRateConfig:            weeklyConfig,
 		WeeklyRate:                  g.WeeklyRate,
+		WeeklyRatePreview:           g.WeeklyRatePreview,
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,
 		FreeOpenAIFast:              g.FreeOpenAIFast,

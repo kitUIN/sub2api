@@ -1,4 +1,4 @@
-import type { WeeklyRateConfig, WeeklyRateMode, WeeklyRateQuote } from '@/types'
+import type { WeeklyRateConfig, WeeklyRateMode, WeeklyRateQuote, WeeklyRateSnapshot } from '@/types'
 
 export interface WeeklySettings {
   weekly_rate_mode: WeeklyRateMode
@@ -61,17 +61,23 @@ export function parseBeijing(value: string) {
   return Date.parse(value + '+08:00')
 }
 
-export function previewScenario(quote?: WeeklyRateQuote) {
-  const reset = Date.parse(quote?.reset_at || '')
-  const hours = (reset - Date.parse(quote?.quoted_at || '')) / hour
-  const remaining = quote?.remaining_percent ?? 0
-  if (quote?.status === 'active' && hours > 0 && hours <= week && remaining > 0 && remaining <= 100) {
-    return { reset, hours, used: 100 - remaining, account: true }
+// The reading can predate opening the dialog. Count down to the reset from
+// now, keeping the last known usage until another reading is available.
+export function previewScenario(input?: WeeklyRateQuote | WeeklyRateSnapshot, now = Date.now()) {
+  const status = input && 'status' in input ? input.status : undefined
+  const remaining = status === 'exhausted' ? 0 : input?.remaining_percent
+  const reset = Date.parse(input?.reset_at || '')
+  const quoted = Date.parse(input?.quoted_at || '')
+  const hours = (reset - now) / hour
+  if ((!status || status === 'active' || status === 'exhausted') &&
+      typeof remaining === 'number' && remaining >= 0 && remaining <= 100 &&
+      reset > quoted && reset - quoted <= week * hour && hours > 0 && hours <= week) {
+    return { reset, hours, used: 100 - remaining, account: true, quotedAt: quoted }
   }
-  const nextMonday = new Date(Date.now() + offset)
+  const nextMonday = new Date(now + offset)
   nextMonday.setUTCDate(nextMonday.getUTCDate() + 8 - (nextMonday.getUTCDay() || 7))
-  nextMonday.setUTCHours(0, 0, 0, 0)
-  return { reset: nextMonday.getTime() - offset, hours: 72, used: 65, account: false }
+  nextMonday.setUTCHours(11, 30, 0, 0)
+  return { reset: nextMonday.getTime() - offset, hours: 73, used: 54, account: false }
 }
 
 export interface QuotaSegment {

@@ -27,6 +27,8 @@ type Group struct {
 	WeeklyRateConfig WeeklyRateConfig `json:"-"`
 	// Only attached to a request or display snapshot. Never persist a quote.
 	WeeklyRate *WeeklyRateQuote `json:"-"`
+	// For the admin preview before enabling dynamic pricing. Never used for billing.
+	WeeklyRatePreview *WeeklyRateSnapshot `json:"-"`
 	// 高峰时段倍率：peak_rate_enabled 为 true 且当前时刻处于 [PeakStart, PeakEnd) 时，
 	// token 计费倍率额外乘以 PeakRateMultiplier。详见 PeakMultiplierAt。
 	PeakRateEnabled    bool

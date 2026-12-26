@@ -45,14 +45,20 @@ const field = (key: string) => `[data-testid="${key}"]`
 
 describe('GroupWeeklyRateView', () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(group.weekly_rate.quoted_at))
     getById.mockResolvedValue(group)
     update.mockImplementation(async (id, changes) => ({ ...group, ...changes, id }))
   })
-  afterEach(() => vi.clearAllMocks())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.clearAllMocks()
+  })
 
   it('renders the current rate only and keeps the scenario and prices separate from saved settings', async () => {
     const wrapper = await open()
     expect(wrapper.findAll('svg[role="img"]')).toHaveLength(2)
+    expect(wrapper.get(field('scenario-source')).text()).toBe('当前分组数据')
     expect(wrapper.get(field('metric-estimate')).text()).toBe('0.7698×')
     expect(wrapper.get(field('metric-price')).text()).toBe('$6.1584')
     await wrapper.get(field('on-plan')).trigger('click')
@@ -84,6 +90,20 @@ describe('GroupWeeklyRateView', () => {
     })
     expect(showSuccess).toHaveBeenCalledOnce()
     expect(group.weekly_rate_config.max_multiplier).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('seeds a fixed group preview from the current reading without enabling it', async () => {
+    getById.mockResolvedValueOnce({ ...group, weekly_rate_mode: '', weekly_rate: undefined,
+      weekly_rate_preview: { remaining_percent: 31.5, reset_at: group.weekly_rate.reset_at, quoted_at: group.weekly_rate.quoted_at } })
+    vi.setSystemTime(new Date('2026-12-25T06:00:00Z'))
+    const wrapper = await open()
+    expect(wrapper.get(field('editor-enabled')).attributes('aria-checked')).toBe('false')
+    expect(wrapper.get(field('metric-remaining')).text()).toBe('31.5%')
+    expect(wrapper.get<HTMLInputElement>(field('scenario-minutes')).element.value).toBe('4170')
+    await wrapper.get(field('editor-enabled')).trigger('click')
+    expect(wrapper.get(field('metric-remaining')).text()).toBe('31.5%')
+    expect(update).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
