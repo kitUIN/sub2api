@@ -658,6 +658,7 @@ export interface WeeklyRateConfig {
 export interface WeeklyRatePolicy {
   weekend: boolean
   config: WeeklyRateConfig
+  fallback_multiplier?: number
 }
 
 export interface WeeklyRateQuote {

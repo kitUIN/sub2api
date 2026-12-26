@@ -20,11 +20,14 @@
             <dd class="mt-1 font-semibold tracking-tight sm:text-lg">{{ item.value }}</dd>
           </div>
         </dl>
-        <div class="space-y-1 text-xs leading-5 text-gray-600 dark:text-gray-300">
-          <p>{{ t(k + 'schedule', { night: config.night_percent }) }}</p>
-          <p>{{ t(k + 'pricing') }}</p>
+        <div class="weekly-info-grid grid min-w-0 items-start gap-4">
+          <WeeklyRatePreview public-example :config="config" :weekend="weekend" :fallback="policy?.fallback_multiplier">
+            <template #parameters="{ showCharts }">
+              <WeeklyRateParameters :class="{ 'col-span-full': !showCharts }" :config="config" :weekend="weekend"
+                :general="general" :fallback="policy?.fallback_multiplier" />
+            </template>
+          </WeeklyRatePreview>
         </div>
-        <WeeklyRatePreview public-example :config="config" :weekend="weekend" />
       </div>
     </BaseDialog>
   </template>
@@ -37,6 +40,7 @@ import type { WeeklyRatePolicy } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import WeeklyRatePreview from './WeeklyRatePreview.vue'
+import WeeklyRateParameters from './WeeklyRateParameters.vue'
 import { dailyAllocation, weeklyConfig } from './weeklyRate'
 
 const props = defineProps<{ general?: boolean; policy?: WeeklyRatePolicy; name?: string }>()
@@ -60,3 +64,11 @@ const stats = computed(() => {
   ]
 })
 </script>
+
+<style scoped>
+@container (min-width: 820px) {
+  .weekly-info-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 32%);
+  }
+}
+</style>

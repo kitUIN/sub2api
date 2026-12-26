@@ -1,9 +1,11 @@
 <template>
-  <div v-if="publicExample" class="flex flex-wrap items-center justify-between gap-2 text-xs">
-    <span class="text-gray-600 dark:text-gray-300">
-      {{ t('common.weeklyRate.example', { reset: beijingTime(reset).slice(0, 16).replace('T', ' ') }) }}
+  <div v-if="publicExample" class="col-span-full flex flex-wrap items-center justify-between gap-2 text-xs">
+    <span class="min-w-0 flex-1 leading-5 text-gray-600 dark:text-gray-300">
+      {{ showCharts ? t('common.weeklyRate.pricing') : t('common.weeklyRate.example', {
+        reset: beijingTime(reset).slice(0, 16).replace('T', ' ')
+      }) }}
     </span>
-    <button type="button" class="btn btn-secondary btn-sm" data-testid="weekly-example-toggle"
+    <button type="button" class="btn btn-secondary btn-sm shrink-0" data-testid="weekly-example-toggle"
       :aria-expanded="showCharts" @click="showCharts = !showCharts">
       <Icon name="chart" size="sm" />
       {{ t(showCharts ? 'common.weeklyRate.hideCharts' : 'common.weeklyRate.charts') }}
@@ -57,7 +59,7 @@
       </div>
       <WeeklyRateChart
         class="mt-1" :label="t(k + 'quotaChart')" color="#0d9488" :line="schedule.line"
-        :secondary="config.early_finish_hours ? schedule.early : undefined" fill-between
+        :secondary="config.early_finish_hours ? schedule.early : undefined"
         :bands="schedule.bands" :ticks="schedule.ticks" :format-y="percentTick"
         :cursor="1 - hours / week" :marker="point.planned" :actual="1 - used / 100"
         @select="hours = Math.max(1, Math.round((1 - $event) * week * 60)) / 60"
@@ -85,24 +87,13 @@
             :data-testid="'axis-' + unit" @click="display = unit">{{ t(k + unit) }}</button>
         </div>
       </div>
-      <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span class="font-medium text-violet-600 dark:text-violet-400">
-          <i class="inline-block w-4 align-middle border-t-2 border-current"></i> {{ t(k + 'draft') }} {{ rate == null ? '—' : formatRate(rate) }}
-        </span>
-        <label v-if="!publicExample" class="flex max-w-full items-center gap-1 text-gray-600 dark:text-gray-300">
-          <i class="inline-block w-4 shrink-0 border-t-2 border-dashed border-current"></i>
-          <select v-model="compare" class="min-w-0 rounded-md border-gray-200 bg-transparent py-0.5 pl-1 pr-7 text-xs dark:border-dark-600 dark:bg-dark-800"
-            :aria-label="t(k + 'compare')" data-testid="compare-rate">
-            <option v-for="option in ['original', 'legacy', 'fixed', 'none']" :key="option" :value="option">
-              {{ t(k + option) }}
-            </option>
-          </select>
-          <span v-if="comparisonRate != null">{{ formatRate(comparisonRate) }}</span>
-        </label>
-      </div>
+      <p class="mt-2 text-xs font-medium text-violet-600 dark:text-violet-400">
+        <i class="inline-block w-4 align-middle border-t-2 border-current"></i>
+        {{ t(k + (display === 'rate' ? 'estimate' : 'usd')) }} {{ rate == null ? '—' : formatRate(rate) }}
+      </p>
       <WeeklyRateChart
-        class="mt-1" :label="t(k + 'priceChart')" color="#8b5cf6" :line="priceLines.line"
-        :secondary="priceLines.secondary" baseline :ticks="priceTicks" :format-y="priceTick"
+        class="mt-1" :label="t(k + 'priceChart')" color="#8b5cf6" :line="priceLine"
+        baseline :ticks="priceTicks" :format-y="priceTick"
         :bands="[{ from: 1 - point.planned, to: 1 - point.early, color: '#0d9488' }]"
         :cursor="used / 100" :marker="rate == null ? null : rate / 2"
         @select="used = Math.round($event * 10000) / 100"
@@ -123,13 +114,16 @@
       </div>
     </div>
     <p v-if="rate == null" class="text-xs text-amber-700 dark:text-amber-400">
-      <template v-if="publicExample">{{ t('common.weeklyRate.empty') }}</template>
+      <template v-if="publicExample">
+        {{ t('common.weeklyRate.empty') }} <b v-if="fallback != null">{{ fallback }}×</b>
+      </template>
       <template v-else>{{ t(k + 'exhausted') }} {{ t(k + 'standby') }} · {{ fallback }}×</template>
     </p>
     <p class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ t(k + 'previewHint') }}</p>
   </section>
+  <slot name="parameters" :show-charts="showCharts" />
   <WeeklyRateRules class="col-span-full" :embedded="embedded" :config="config" :weekend="weekend"
-    :point="point" :hours="hours" :used="used" :fallback="fallback"
+    :point="point" :hours="hours" :used="used" :fallback="fallback" :public-example="publicExample"
     :price-formula="rate == null ? '' : `${usd(basePrice)} × ${rate} ≈ ${usd(rate * basePrice)}`" />
 </template>
 
@@ -137,7 +131,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { WeeklyRateConfig, WeeklyRateQuote } from '@/types'
-import { beijingTime, hour, parseBeijing, previewScenario, week, weeklyConfig, weeklyPlan } from './weeklyRate'
+import { beijingTime, hour, parseBeijing, previewScenario, week, weeklyPlan } from './weeklyRate'
 import Icon from '@/components/icons/Icon.vue'
 import WeeklyRateChart from './WeeklyRateChart.vue'
 import WeeklyRateRules from './WeeklyRateRules.vue'
@@ -152,7 +146,7 @@ const props = defineProps<{
 }>()
 const { t } = useI18n()
 const k = 'admin.groups.weeklyRate.'
-const showCharts = ref(!props.publicExample)
+const showCharts = ref(true)
 const source = props.publicExample
   ? { reset: parseBeijing('2026-12-28T11:30'), hours: 73, used: 54, account: false }
   : previewScenario(props.quote)
@@ -161,7 +155,6 @@ const hours = ref(source.hours)
 const used = ref(source.used)
 const basePrice = ref(8)
 const display = ref('rate')
-const compare = ref(props.publicExample ? 'none' : 'legacy')
 const minutes = computed({
   get: () => Math.max(1, Math.round(hours.value * 60)),
   set: (n: number) => { hours.value = Math.min(week * 60, Math.max(1, n)) / 60 }
@@ -232,39 +225,14 @@ const schedule = computed(() => {
   }
 })
 
-// Comparisons are illustrative only. The original weekend model used uniform
-// days and no early finish. The fixed example changes by 0.02× per point.
-const comparison = computed(() => {
-  if (compare.value === 'none') return null
-  if (compare.value === 'fixed') {
-    const { planned, early } = point.value
-    return (v: number) => {
-      if (v >= 100) return null
-      const actual = 1 - v / 100
-      const delta = Math.min(planned, Math.max(early, actual)) - actual
-      const raw = Math.min(2, Math.max(0.001, 1 + 2 * delta))
-      return raw > 1 ? 1 + (raw - 1) * point.value.share : raw
-    }
-  }
-  const config = weeklyConfig()
-  if (compare.value === 'legacy') {
-    config.weekend_percent = props.config.weekend_percent
-    config.night_percent = 100
-    config.early_finish_hours = config.fade_hours = 0
-  }
-  return weeklyPlan(reset.value, props.weekend, config).at(hours.value).rate
-})
-const comparisonRate = computed(() => comparison.value?.(used.value))
 const priceTicks = Array.from({ length: 6 }, (_, i) => ({ at: i / 5, label: i * 20 + '%' }))
-const priceLines = computed(() => {
+const priceLine = computed(() => {
   const { planned, early, cappedFrom, rate } = point.value
   const samples = new Set(Array.from({ length: 400 }, (_, i) => i / 4))
   if (cappedFrom != null && cappedFrom < 1) samples.add(cappedFrom * 100)
   for (const v of [(1 - planned) * 100, (1 - early) * 100, 99.9, 99.99, 99.999, 99.99999]) {
     if (v < 100) samples.add(v)
   }
-  const values = [...samples].sort((a, b) => a - b)
-  const line = (fn: typeof rate) => values.map(v => ({ x: v / 100, y: (fn(v) ?? 0) / 2 }))
-  return { line: line(rate), secondary: comparison.value ? line(comparison.value) : undefined }
+  return [...samples].sort((a, b) => a - b).map(v => ({ x: v / 100, y: (rate(v) ?? 0) / 2 }))
 })
 </script>

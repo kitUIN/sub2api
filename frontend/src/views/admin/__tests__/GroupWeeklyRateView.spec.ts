@@ -50,7 +50,7 @@ describe('GroupWeeklyRateView', () => {
   })
   afterEach(() => vi.clearAllMocks())
 
-  it('renders both graphs and keeps scenario, comparisons and prices separate from saved settings', async () => {
+  it('renders the current rate only and keeps the scenario and prices separate from saved settings', async () => {
     const wrapper = await open()
     expect(wrapper.findAll('svg[role="img"]')).toHaveLength(2)
     expect(wrapper.get(field('metric-estimate')).text()).toBe('0.7698×')
@@ -66,7 +66,11 @@ describe('GroupWeeklyRateView', () => {
     await wrapper.get(field('axis-usd')).trigger('click')
     expect(wrapper.get(field('metric-price')).text()).toBe('$9.2376')
     expect(wrapper.findAll('svg[role="img"]')[1].text()).toContain('$24')
-    await wrapper.get(field('compare-rate')).setValue('fixed')
+    expect(wrapper.find(field('compare-rate')).exists()).toBe(false)
+    const [quota, price] = wrapper.findAll('svg[role="img"]')
+    expect(quota.findAll('polyline')).toHaveLength(2)
+    expect(price.findAll('polyline')).toHaveLength(1)
+    expect(wrapper.text()).not.toMatch(/对照线|对照曲线|早期周末算法|固定涨跌幅/)
     await wrapper.get(field('scenario-minutes')).setValue('1440')
     await wrapper.get(field('scenario-used')).setValue('99')
     await wrapper.get(field('max_multiplier')).setValue('1.6')

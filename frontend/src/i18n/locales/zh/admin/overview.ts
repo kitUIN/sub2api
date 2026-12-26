@@ -1187,12 +1187,6 @@ export default {
         priceChart: '已用额度与价格',
         rate: '倍率',
         usd: '美元单价',
-        draft: '当前参数',
-        compare: '对照曲线',
-        original: '默认参数',
-        legacy: '早期周末算法',
-        fixed: '固定涨跌幅示例',
-        none: '不对比',
         used: '已用额度',
         corridor: '1× 计划剩余区间',
         onPlan: '按计划试算',
@@ -1224,7 +1218,7 @@ export default {
           capped: '已用约 {used} 起触顶，当前上限 {ceiling}×',
           price: '试算单价（美元 / 百万 Token）= 原价 × 最终倍率 M（四舍五入至四位小数）',
           empty: '额度已用完，回退至 {rate}×',
-          fallback: '以上公式用于当前参数的动态试算。关闭动态倍率、账号不符合条件、快照失效或额度耗尽时，分组使用固定倍率 {rate}×。对照线不参与计费。'
+          fallback: '以上公式用于当前参数的动态试算。关闭动态倍率、账号不符合条件、快照失效或额度耗尽时，分组使用固定倍率 {rate}×。'
         },
         current: '当前分组倍率',
         remaining: '实际剩余',

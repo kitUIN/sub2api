@@ -25,10 +25,10 @@
         <text :x="left - 7" :y="y(i / 4) + 4" text-anchor="end" fill="currentColor"
           font-size="11">{{ formatY(i / 4) }}</text>
       </g>
-      <polygon v-if="fillBetween && secondary" :points="points([...line, ...secondary.slice().reverse()])"
+      <polygon v-if="secondary" :points="points([...line, ...secondary.slice().reverse()])"
         :fill="color" opacity=".22" />
       <polyline v-if="secondary" :points="points(secondary)" fill="none"
-        :stroke="fillBetween ? color : 'currentColor'" stroke-width="1.6" stroke-dasharray="5 4" opacity=".8" />
+        :stroke="color" stroke-width="1.6" stroke-dasharray="5 4" opacity=".8" />
       <polyline :points="points(line)" fill="none" :stroke="color" stroke-linejoin="round"
         stroke-width="2.5" stroke-linecap="round" />
       <line :x1="x(cursor)" :x2="x(cursor)" y1="12" y2="156" stroke="currentColor" stroke-dasharray="3 3" />
@@ -53,7 +53,6 @@ const props = defineProps<{
   color: string
   line: Point[]
   secondary?: Point[]
-  fillBetween?: boolean
   baseline?: boolean
   ticks: { at: number; label: string }[]
   bands: { from: number; to: number; color: string }[]

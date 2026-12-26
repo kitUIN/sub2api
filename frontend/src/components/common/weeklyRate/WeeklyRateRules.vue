@@ -52,10 +52,13 @@
         <strong v-if="calculation" class="break-all font-semibold" data-testid="rule-price">
           {{ priceFormula }}
         </strong>
-        <strong v-else class="font-semibold">{{ fallback == null ? t('common.weeklyRate.empty') : t(k + 'empty', { rate: fallback }) }}</strong>
+        <strong v-else-if="publicExample" class="font-semibold">
+          {{ t('common.weeklyRate.empty') }} <span v-if="fallback != null">{{ fallback }}×</span>
+        </strong>
+        <strong v-else class="font-semibold">{{ t(k + 'empty', { rate: fallback }) }}</strong>
       </div>
       <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-gray-400">
-        {{ fallback == null ? t('common.weeklyRate.fallback') : t(k + 'fallback', { rate: fallback }) }}
+        {{ publicExample ? t('common.weeklyRate.fallback') : t(k + 'fallback', { rate: fallback }) }}
       </p>
     </div>
   </details>
@@ -76,6 +79,7 @@ const props = defineProps<{
   used: number
   point: WeeklyPoint
   fallback?: number
+  publicExample?: boolean
   priceFormula: string
 }>()
 const { t } = useI18n()

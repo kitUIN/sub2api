@@ -45,7 +45,7 @@
           <p v-if="!validFallback" class="input-error-text" role="alert">{{ t(k + 'invalidFallback') }}</p>
           <p v-else-if="enabled" class="input-hint">{{ t(k + 'fixedLocked') }}</p>
         </div>
-        <div v-for="section in sections" :key="section.title" class="space-y-2.5 py-4">
+        <div v-for="section in weeklySections" :key="section.title" class="space-y-2.5 py-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 class="font-semibold">{{ t(k + section.title) }}</h2>
             <button v-if="section.title === 'limits'" type="button" data-testid="defaults"
@@ -96,7 +96,10 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AdminGroup, WeeklyRateConfig } from '@/types'
-import { dailyAllocation, fieldRanges, validField, validFixedRate, weeklyConfig, sameWeeklyConfig, type WeeklySettings } from '@/components/common/weeklyRate/weeklyRate'
+import {
+  dailyAllocation, fieldRanges, validField, validFixedRate, weeklyConfig, sameWeeklyConfig,
+  weeklySections, type WeeklySettings
+} from '@/components/common/weeklyRate/weeklyRate'
 import Toggle from '@/components/common/Toggle.vue'
 import WeeklyRatePreview from '@/components/common/weeklyRate/WeeklyRatePreview.vue'
 
@@ -110,11 +113,6 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ apply: [settings: WeeklySettings]; cancel: []; dirty: [value: boolean] }>()
 const { t } = useI18n()
 const k = 'admin.groups.weeklyRate.'
-const sections = [
-  { title: 'limits', fields: ['min_multiplier', 'max_multiplier', 'sensitivity', 'buffer_percent'] },
-  { title: 'allocation', fields: ['night_percent', 'weekend_percent'] },
-  { title: 'timing', fields: ['early_finish_hours', 'fade_hours'] }
-] as const
 const enabled = ref(!!props.initial.weekly_rate_mode)
 const weekend = ref(props.initial.weekly_rate_mode ? props.initial.weekly_rate_mode === 'weekend' : props.preferWeekend)
 const mode = computed(() => !enabled.value ? '' : weekend.value ? 'weekend' : 'standard')

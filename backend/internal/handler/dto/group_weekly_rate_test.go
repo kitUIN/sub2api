@@ -18,7 +18,7 @@ func TestWeeklyRatePublicAndAdminViews(t *testing.T) {
 	require.NotContains(t, public, "weekly_rate_mode")
 	require.NotContains(t, public, "weekly_rate_config")
 	require.Equal(t, map[string]any{
-		"weekend": true, "config": marshalToMap(t, service.WeeklyRateConfig{}.Effective()),
+		"weekend": true, "config": marshalToMap(t, service.WeeklyRateConfig{}.Effective()), "fallback_multiplier": 1.25,
 	}, public["weekly_rate_policy"])
 	admin := GroupFromServiceAdmin(group)
 	require.Equal(t, service.WeeklyRateConfig{}.Effective(), *admin.WeeklyRateConfig)
@@ -37,7 +37,7 @@ func TestWeeklyRatePolicyUsesOnlyEnabledGroupRules(t *testing.T) {
 	// The policy still explains how the group works while fallback pricing is in use.
 	out := GroupFromServiceShallow(g)
 	require.Equal(t, 1.3, out.RateMultiplier)
-	require.Equal(t, &service.WeeklyRatePolicy{Weekend: false, Config: g.WeeklyRateConfig}, out.WeeklyRatePolicy)
+	require.Equal(t, &service.WeeklyRatePolicy{Weekend: false, Config: g.WeeklyRateConfig, FallbackMultiplier: 1.3}, out.WeeklyRatePolicy)
 	g.WeeklyRateConfig.MaxMultiplier = 3
 	require.Equal(t, 1.6, out.WeeklyRatePolicy.Config.MaxMultiplier)
 	require.NotContains(t, marshalToMap(t, GroupFromService(g)), "weekly_rate_policy")

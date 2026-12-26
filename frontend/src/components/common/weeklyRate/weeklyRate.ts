@@ -6,6 +6,12 @@ export interface WeeklySettings {
   rate_multiplier: number
 }
 
+export const weeklySections = [
+  { title: 'limits', fields: ['min_multiplier', 'max_multiplier', 'sensitivity', 'buffer_percent'] },
+  { title: 'allocation', fields: ['night_percent', 'weekend_percent'] },
+  { title: 'timing', fields: ['early_finish_hours', 'fade_hours'] }
+] as const
+
 export const fieldRanges = {
   min_multiplier: [0.001, 1, '×'],
   max_multiplier: [1, 2, '×'],

@@ -1190,12 +1190,6 @@ export default {
         priceChart: 'Price by quota used',
         rate: 'Rate',
         usd: 'USD / million',
-        draft: 'Current settings',
-        compare: 'Reference curve',
-        original: 'Defaults',
-        legacy: 'Original weekend model',
-        fixed: 'Fixed adjustment',
-        none: 'No comparison',
         used: 'Quota used',
         corridor: '1× target range',
         onPlan: 'Use planned quota',
@@ -1227,7 +1221,7 @@ export default {
           capped: 'Cap of {ceiling}× reached at about {used} used',
           price: 'Estimated USD / million tokens = base price × final rate M rounded to four decimals',
           empty: 'Quota exhausted · Fallback {rate}×',
-          fallback: 'These formulas preview dynamic pricing. The group uses {rate}× when disabled, ineligible, missing a valid snapshot or out of quota. The comparison curve never affects billing.'
+          fallback: 'These formulas preview dynamic pricing. The group uses {rate}× when disabled, ineligible, missing a valid snapshot or out of quota.'
         },
         current: 'Current group rate',
         remaining: 'Remaining',
