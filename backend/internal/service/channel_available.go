@@ -61,6 +61,7 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
+	attachGroupListWeeklyRates(ctx, s.groupRepo, groups)
 	groupByID := make(map[int64]AvailableGroupRef, len(groups))
 	for i := range groups {
 		g := groups[i]
@@ -70,7 +71,7 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 			I18n:               g.I18n,
 			Platform:           g.Platform,
 			SubscriptionType:   g.SubscriptionType,
-			RateMultiplier:     g.RateMultiplier,
+			RateMultiplier:     g.DefaultRateMultiplier(),
 			PeakRateEnabled:    g.PeakRateEnabled,
 			PeakStart:          g.PeakStart,
 			PeakEnd:            g.PeakEnd,

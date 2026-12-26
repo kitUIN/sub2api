@@ -1134,6 +1134,25 @@ export default {
           '留空使用默认价 $0.01/次（官方定价 $10/1000 次）；填 0 表示免费。实际扣费会叠加分组费率倍数。',
         finalPricePreview: '应用当前倍率后的单次价格：{price}'
       },
+      weeklyRate: {
+        enable: '七天动态倍率',
+        weekend: '周末低用量模式',
+        fallback: '备用固定倍率',
+        active: '动态',
+        standby: '使用固定倍率',
+        hint: '仅适用于绑定一个 OpenAI OAuth 或 Setup Token 账号的分组。额度用得快时上调，用得慢时下调。',
+        policy: '正常进度为 1×，范围 0.001–2×。重置前 24 小时逐步取消加价，最后 2 小时不加价。用户专属倍率优先，高峰倍率另计。',
+        schedule: '北京时间工作日 00–08 时每小时分配白天的 25%。周末全天均分，开启后每天按工作日的 50% 分配。',
+        current: '当前分组倍率',
+        remaining: '实际剩余',
+        planned: '计划剩余',
+        resets: '下次重置（北京时间）',
+        pending: '保存前按备用固定倍率预览。保存后，符合条件的分组将使用动态倍率。',
+        account: '请只绑定一个提供七天额度的 OpenAI 主账号。',
+        snapshot: '七天额度数据缺失、已过期或正在重置，请从账号页刷新额度。',
+        exhausted: '本周额度已用完，等待下个周期。',
+        unavailable: '暂时无法读取额度，已使用备用固定倍率。'
+      },
       peakRate: {
         enable: '启用高峰倍率',
         peakStart: '高峰开始',

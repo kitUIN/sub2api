@@ -137,6 +137,7 @@ docs/*
 !docs/moego-json-batching.md
 !docs/admin-api-keys.md
 !docs/ACCOUNT_7D_WINDOW.md
+!docs/OPENAI_WEEKLY_RATE.md
 !docs/mcp.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md

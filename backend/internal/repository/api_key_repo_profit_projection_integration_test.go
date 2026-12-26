@@ -25,6 +25,7 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 		Name:                 fmt.Sprintf("profit-proj-group-%d", suffix),
 		Platform:             service.PlatformOpenAI,
 		RateMultiplier:       0.06,
+		WeeklyRateMode:       service.WeeklyRateWeekend,
 		ProfitControlEnabled: true,
 		ProfitMinMargin:      0.2,
 		ProfitSafetyBuffer:   0.05,
@@ -55,6 +56,7 @@ func TestGetByKeyForAuthCarriesProfitControlProjection(t *testing.T) {
 
 	require.Equal(t, service.PlatformOpenAI, got.Group.Platform)
 	require.InDelta(t, 0.06, got.Group.RateMultiplier, 1e-9)
+	require.Equal(t, service.WeeklyRateWeekend, got.Group.WeeklyRateMode)
 	require.True(t, got.Group.ProfitControlEnabled, "profit_control_enabled 必须进入认证投影（投影漏列会让门静默失效）")
 	require.InDelta(t, 0.2, got.Group.ProfitMinMargin, 1e-9)
 	require.InDelta(t, 0.05, got.Group.ProfitSafetyBuffer, 1e-9)

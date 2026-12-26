@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
+	"golang.org/x/sync/singleflight"
 
 	entsql "entgo.io/ent/dialect/sql"
 )
@@ -25,8 +26,9 @@ type sqlExecutor interface {
 }
 
 type groupRepository struct {
-	client *dbent.Client
-	sql    sqlExecutor
+	client          *dbent.Client
+	sql             sqlExecutor
+	weeklyRateLoads singleflight.Group
 }
 
 // lockLiveGroups makes account-group inserts participate in the same row-lock
@@ -99,6 +101,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetWeeklyRateMode(groupIn.WeeklyRateMode).
 		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
@@ -294,6 +297,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetWeeklyRateMode(groupIn.WeeklyRateMode).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).

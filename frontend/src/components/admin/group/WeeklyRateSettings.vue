@@ -1,0 +1,84 @@
+<template>
+  <section class="rounded-xl border border-gray-200 p-4 dark:border-dark-600">
+    <label class="flex cursor-pointer items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
+      <input
+        v-model="enabled"
+        type="checkbox"
+        class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+        data-testid="weekly-rate-enabled"
+      />
+      {{ t('admin.groups.weeklyRate.enable') }}
+    </label>
+    <p class="input-hint">{{ t('admin.groups.weeklyRate.hint') }}</p>
+    <div v-if="enabled" class="mt-3 space-y-3">
+      <div v-if="quote?.status === 'active'" class="rounded-lg bg-teal-50 p-3 dark:bg-teal-900/20">
+        <dl class="grid grid-cols-3 gap-2 text-xs text-gray-600 dark:text-gray-300">
+          <div>
+            <dt>{{ t('admin.groups.weeklyRate.current') }}</dt>
+            <dd class="mt-1 text-base font-semibold tabular-nums text-teal-700 dark:text-teal-300">{{ quote.multiplier }}×</dd>
+          </div>
+          <div>
+            <dt>{{ t('admin.groups.weeklyRate.remaining') }}</dt>
+            <dd class="mt-1 text-base font-medium tabular-nums">{{ percent(quote.remaining_percent) }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('admin.groups.weeklyRate.planned') }}</dt>
+            <dd class="mt-1 text-base font-medium tabular-nums">{{ percent(quote.planned_remaining_percent) }}</dd>
+          </div>
+        </dl>
+        <p v-if="resetTime" class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.groups.weeklyRate.resets') }} · {{ resetTime }}
+        </p>
+      </div>
+      <p v-else-if="quote" class="rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+        {{ t('admin.groups.weeklyRate.standby') }} · {{ quote.multiplier }}×
+        <br />
+        {{ t('admin.groups.weeklyRate.' + quote.status) }}
+      </p>
+      <p v-else class="input-hint">{{ t('admin.groups.weeklyRate.pending') }}</p>
+      <div>
+        <label class="flex cursor-pointer items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+          <input
+            v-model="weekend"
+            type="checkbox"
+            class="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            data-testid="weekly-rate-weekend"
+          />
+          {{ t('admin.groups.weeklyRate.weekend') }}
+        </label>
+        <p class="input-hint">{{ t('admin.groups.weeklyRate.schedule') }}</p>
+      </div>
+      <p class="input-hint">{{ t('admin.groups.weeklyRate.policy') }}</p>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { AdminGroup, WeeklyRateMode } from '@/types'
+
+const { t, locale } = useI18n()
+const props = defineProps<{ group?: AdminGroup }>()
+const mode = defineModel<WeeklyRateMode>({ required: true })
+const enabled = computed({
+  get: () => !!mode.value,
+  set: (on: boolean) => { mode.value = on ? 'standard' : '' }
+})
+const weekend = computed({
+  get: () => mode.value === 'weekend',
+  set: (on: boolean) => { mode.value = on ? 'weekend' : 'standard' }
+})
+// The server snapshot describes the saved mode only.
+const quote = computed(() =>
+  props.group?.weekly_rate_mode === mode.value ? props.group.weekly_rate : undefined
+)
+const percent = (value?: number) => value == null ? '—' : `${value.toFixed(2)}%`
+const resetTime = computed(() => {
+  if (!quote.value?.reset_at) return ''
+  return new Date(quote.value.reset_at).toLocaleString(locale?.value, {
+    timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  })
+})
+</script>

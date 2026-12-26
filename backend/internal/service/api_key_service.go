@@ -617,6 +617,7 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 	s.compileAPIKeyIPRules(apiKey)
+	attachWeeklyRates(ctx, s.groupRepo, apiKey.Group)
 
 	return apiKey, nil
 }
@@ -632,6 +633,7 @@ func (s *APIKeyService) List(ctx context.Context, userID int64, params paginatio
 		return nil, nil, fmt.Errorf("list api keys: %w", err)
 	}
 	s.fillCurrentConcurrency(ctx, keys)
+	s.attachKeyWeeklyRates(ctx, keys)
 	return keys, pagination, nil
 }
 
@@ -646,6 +648,7 @@ func (s *APIKeyService) listByCurrentConcurrency(ctx context.Context, userID int
 		return nil, nil, fmt.Errorf("list api keys: %w", err)
 	}
 	s.fillCurrentConcurrency(ctx, keys)
+	s.attachKeyWeeklyRates(ctx, keys)
 	sortAPIKeysByCurrentConcurrency(keys, params.NormalizedSortOrder(pagination.SortOrderDesc))
 	return paginateAPIKeys(keys, params), apiKeyPaginationResult(int64(len(keys)), params), nil
 }
@@ -751,12 +754,27 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 	s.compileAPIKeyIPRules(apiKey)
 	if apiKey != nil {
 		apiKey.CurrentConcurrency = s.currentConcurrencyForAPIKey(ctx, apiKey.ID)
+		attachWeeklyRates(ctx, s.groupRepo, apiKey.Group)
 	}
 	return apiKey, nil
 }
 
 // GetByKey 根据Key字符串获取API Key（用于认证）
 func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
+	apiKey, err := s.getByKey(ctx, key)
+	if err != nil || apiKey == nil || !apiKey.Group.weeklyRateEnabled() {
+		return apiKey, err
+	}
+	// Freeze once for reservation, profit admission, retries and settlement.
+	// A later WebSocket turn goes through GetByKey again.
+	copyKey := *apiKey
+	group := *apiKey.Group
+	copyKey.Group = &group
+	attachWeeklyRates(ctx, s.groupRepo, &group)
+	return &copyKey, nil
+}
+
+func (s *APIKeyService) getByKey(ctx context.Context, key string) (*APIKey, error) {
 	// 非 UTF-8 的 key 不可能存在（生成和自定义的 key 都是 ASCII），且 Postgres 会以
 	// invalid byte sequence 拒绝该参数；直接按不存在处理，避免返回 500。
 	if len(key) == 0 || len(key) > MaxAPIKeyCredentialBytes || !utf8.ValidString(key) {
@@ -957,6 +975,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 
 	s.InvalidateAuthCacheByKey(ctx, apiKey.Key)
 	s.compileAPIKeyIPRules(apiKey)
+	attachWeeklyRates(ctx, s.groupRepo, apiKey.Group)
 
 	// Invalidate Redis rate limit cache so reset takes effect immediately
 	if resetRateLimit && s.rateLimitCacheInvalid != nil {
@@ -1117,6 +1136,7 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		}
 	}
 
+	attachGroupListWeeklyRates(ctx, s.groupRepo, availableGroups)
 	return availableGroups, nil
 }
 

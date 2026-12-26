@@ -510,7 +510,7 @@ func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey, pricing
 		rate = d.cfg.Default.RateMultiplier
 	}
 	if apiKey != nil && apiKey.GroupID != nil && apiKey.Group != nil {
-		rate = apiKey.Group.RateMultiplier
+		rate = apiKey.Group.DefaultRateMultiplier()
 		if d.userGroupRate != nil && apiKey.User != nil {
 			rate = d.userGroupRate(ctx, apiKey.User.ID, *apiKey.GroupID, rate)
 		}

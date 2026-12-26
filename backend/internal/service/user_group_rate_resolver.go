@@ -49,6 +49,10 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	key := fmt.Sprintf("%d:%d", userID, groupID)
 	if r.cache != nil {
 		if cached, ok := r.cache.Get(key); ok {
+			if cached == nil {
+				userGroupRateCacheHitTotal.Add(1)
+				return groupDefaultMultiplier
+			}
 			if multiplier, castOK := cached.(float64); castOK {
 				userGroupRateCacheHitTotal.Add(1)
 				return multiplier
@@ -63,6 +67,10 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 	value, err, shared := r.sf.Do(key, func() (any, error) {
 		if r.cache != nil {
 			if cached, ok := r.cache.Get(key); ok {
+				if cached == nil {
+					userGroupRateCacheHitTotal.Add(1)
+					return nil, nil
+				}
 				if multiplier, castOK := cached.(float64); castOK {
 					userGroupRateCacheHitTotal.Add(1)
 					return multiplier, nil
@@ -76,7 +84,9 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 			return nil, repoErr
 		}
 
-		multiplier := groupDefaultMultiplier
+		// nil means no personal override. Each caller (including singleflight
+		// waiters) must use its own request's group quote.
+		var multiplier any
 		if userRate != nil {
 			multiplier = *userRate
 		}
@@ -94,6 +104,9 @@ func (r *userGroupRateResolver) Resolve(ctx context.Context, userID, groupID int
 		return groupDefaultMultiplier
 	}
 
+	if value == nil {
+		return groupDefaultMultiplier
+	}
 	multiplier, ok := value.(float64)
 	if !ok {
 		userGroupRateCacheFallbackTotal.Add(1)

@@ -1022,7 +1022,7 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 		multiplier = s.cfg.Default.RateMultiplier
 	}
 	if apiKey.GroupID != nil && apiKey.Group != nil {
-		multiplier = apiKey.Group.RateMultiplier
+		multiplier = apiKey.Group.DefaultRateMultiplier()
 		if user != nil {
 			multiplier = s.ResolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, multiplier)
 		}

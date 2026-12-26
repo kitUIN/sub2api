@@ -113,6 +113,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
+	attachGroupListWeeklyRates(ctx, s.groupRepo, groups)
 
 	sort.SliceStable(channels, func(i, j int) bool {
 		return strings.ToLower(channels[i].Name) < strings.ToLower(channels[j].Name)
@@ -130,7 +131,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			I18n:                      g.I18n,
 			Platform:                  g.Platform,
 			SubscriptionType:          g.SubscriptionType,
-			RateMultiplier:            g.RateMultiplier,
+			RateMultiplier:            g.DefaultRateMultiplier(),
 			PeakRateEnabled:           g.PeakRateEnabled,
 			PeakStart:                 g.PeakStart,
 			PeakEnd:                   g.PeakEnd,

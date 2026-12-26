@@ -130,6 +130,7 @@ func GroupFromServiceShallow(g *service.Group) *Group {
 		return nil
 	}
 	out := groupFromServiceBase(g)
+	out.RateMultiplier = g.DefaultRateMultiplier()
 	return &out
 }
 
@@ -148,6 +149,8 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	}
 	out := &AdminGroup{
 		Group:                       groupFromServiceBase(g),
+		WeeklyRateMode:              g.WeeklyRateMode,
+		WeeklyRate:                  g.WeeklyRate,
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,
 		FreeOpenAIFast:              g.FreeOpenAIFast,

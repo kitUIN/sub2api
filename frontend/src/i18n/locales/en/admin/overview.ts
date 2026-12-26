@@ -1137,6 +1137,25 @@ export default {
           'Leave empty to use the default $0.01 per call (official pricing: $10 per 1,000 calls); 0 means free. The group rate multiplier is applied on top.',
         finalPricePreview: 'Per-call price after current multiplier: {price}'
       },
+      weeklyRate: {
+        enable: 'Dynamic weekly rate',
+        weekend: 'Lower weekend quota',
+        fallback: 'Fallback rate',
+        active: 'Dynamic',
+        standby: 'Fixed rate in use',
+        hint: 'For groups with one OpenAI OAuth or Setup Token account. The rate rises when usage is ahead of plan and falls when it is behind.',
+        policy: 'The rate is 1× on plan and ranges from 0.001× to 2×. Premiums taper over the last 24 hours and stop 2 hours before reset. User overrides take priority. Peak pricing applies separately.',
+        schedule: 'On weekdays from 00:00 to 08:00 Beijing time, each hour gets 25% of the daytime quota. Weekend days are spread evenly and receive half a weekday’s quota when enabled.',
+        current: 'Current group rate',
+        remaining: 'Remaining',
+        planned: 'Planned remaining',
+        resets: 'Next reset (Beijing time)',
+        pending: 'Previews use the fallback rate until you save. Eligible groups then use the dynamic rate.',
+        account: 'Bind exactly one primary OpenAI account with a weekly quota.',
+        snapshot: 'Weekly quota data is missing, expired or resetting. Refresh usage on the Accounts page.',
+        exhausted: 'Weekly quota exhausted. Waiting for the next cycle.',
+        unavailable: 'Quota lookup unavailable. Using the fallback rate.'
+      },
       peakRate: {
         enable: 'Enable peak rate multiplier',
         peakStart: 'Peak start',

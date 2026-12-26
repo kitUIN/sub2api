@@ -85,6 +85,11 @@ func RateMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldRateMultiplier, v))
 }
 
+// WeeklyRateMode applies equality check predicate on the "weekly_rate_mode" field. It's identical to WeeklyRateModeEQ.
+func WeeklyRateMode(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldWeeklyRateMode, v))
+}
+
 // PeakRateEnabled applies equality check predicate on the "peak_rate_enabled" field. It's identical to PeakRateEnabledEQ.
 func PeakRateEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldPeakRateEnabled, v))
@@ -668,6 +673,71 @@ func RateMultiplierLT(v float64) predicate.Group {
 // RateMultiplierLTE applies the LTE predicate on the "rate_multiplier" field.
 func RateMultiplierLTE(v float64) predicate.Group {
 	return predicate.Group(sql.FieldLTE(FieldRateMultiplier, v))
+}
+
+// WeeklyRateModeEQ applies the EQ predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeNEQ applies the NEQ predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeIn applies the In predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldWeeklyRateMode, vs...))
+}
+
+// WeeklyRateModeNotIn applies the NotIn predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldWeeklyRateMode, vs...))
+}
+
+// WeeklyRateModeGT applies the GT predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeGTE applies the GTE predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeLT applies the LT predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeLTE applies the LTE predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeContains applies the Contains predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeHasPrefix applies the HasPrefix predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeHasSuffix applies the HasSuffix predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeEqualFold applies the EqualFold predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldWeeklyRateMode, v))
+}
+
+// WeeklyRateModeContainsFold applies the ContainsFold predicate on the "weekly_rate_mode" field.
+func WeeklyRateModeContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldWeeklyRateMode, v))
 }
 
 // PeakRateEnabledEQ applies the EQ predicate on the "peak_rate_enabled" field.

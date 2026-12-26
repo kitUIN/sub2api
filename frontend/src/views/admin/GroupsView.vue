@@ -263,10 +263,18 @@
             </div>
           </template>
 
-          <template #cell-rate_multiplier="{ value }">
-            <span class="text-sm text-gray-700 dark:text-gray-300"
-              >{{ value }}x</span
-            >
+          <template #cell-rate_multiplier="{ value, row }">
+            <div v-if="row.weekly_rate_mode" class="whitespace-nowrap text-sm tabular-nums">
+              <span class="font-medium text-gray-900 dark:text-white">{{ row.weekly_rate?.multiplier ?? value }}×</span>
+              <div v-if="row.weekly_rate?.status === 'active'" class="text-xs text-teal-600 dark:text-teal-400">
+                {{ t("admin.groups.weeklyRate.active") }} · {{ t("admin.groups.weeklyRate.fallback") }} {{ value }}×
+              </div>
+              <div v-else class="text-xs text-amber-600 dark:text-amber-400"
+                :title="t('admin.groups.weeklyRate.' + (row.weekly_rate?.status || 'pending'))">
+                {{ t("admin.groups.weeklyRate.standby") }}
+              </div>
+            </div>
+            <span v-else class="text-sm text-gray-700 dark:text-gray-300">{{ value }}x</span>
           </template>
 
           <template #cell-is_exclusive="{ value }">
@@ -601,9 +609,15 @@
           <p class="input-hint">{{ t("admin.groups.copyAccounts.hint") }}</p>
         </div>
         <template v-if="!authStore.isSimpleMode">
+        <WeeklyRateSettings
+          v-if="createForm.platform === 'openai'"
+          v-model="createForm.weekly_rate_mode"
+        />
         <div>
           <label class="input-label">{{
-            t("admin.groups.form.rateMultiplier")
+            createForm.platform === 'openai' && createForm.weekly_rate_mode
+              ? t("admin.groups.weeklyRate.fallback")
+              : t("admin.groups.form.rateMultiplier")
           }}</label>
           <input
             v-model.number="createForm.rate_multiplier"
@@ -2207,9 +2221,16 @@
             {{ t("admin.groups.copyAccounts.hintEdit") }}
           </p>
         </div>
+        <WeeklyRateSettings
+          v-if="editForm.platform === 'openai'"
+          v-model="editForm.weekly_rate_mode"
+          :group="editingGroup"
+        />
         <div>
           <label class="input-label">{{
-            t("admin.groups.form.rateMultiplier")
+            editForm.platform === 'openai' && editForm.weekly_rate_mode
+              ? t("admin.groups.weeklyRate.fallback")
+              : t("admin.groups.form.rateMultiplier")
           }}</label>
           <input
             v-model.number="editForm.rate_multiplier"
@@ -4222,6 +4243,7 @@ import { useOnboardingStore } from "@/stores/onboarding";
 import { adminAPI } from "@/api/admin";
 import type {
   AdminGroup,
+  WeeklyRateMode,
   CodexModelsManifestConfig,
   CompositeModelRoute,
   CompositeModelRouteInput,
@@ -4252,6 +4274,7 @@ import { platformLabel } from "@/utils/platformColors";
 import Icon from "@/components/icons/Icon.vue";
 import GroupI18nField from "@/components/admin/group/GroupI18nField.vue";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
+import WeeklyRateSettings from "@/components/admin/group/WeeklyRateSettings.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
@@ -4901,6 +4924,7 @@ const createForm = reactive({
   i18n: {} as GroupI18n,
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
+  weekly_rate_mode: "" as WeeklyRateMode,
   is_exclusive: false,
   subscription_type: "standard" as SubscriptionType,
   daily_limit_usd: null as number | null,
@@ -5269,6 +5293,7 @@ const editForm = reactive({
   i18n: {} as GroupI18n,
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
+  weekly_rate_mode: "" as WeeklyRateMode,
   is_exclusive: false,
   status: "active" as "active" | "inactive",
   subscription_type: "standard" as SubscriptionType,
@@ -5465,17 +5490,31 @@ const buildVideoFinalPricePreview = (form: VideoPricingFormState) => {
   });
 };
 
+// Keep the saved fallback editable while previewing the active group rate.
+const editPricingPreviewForm = computed(() => {
+  const group = editingGroup.value;
+  if (
+    editForm.platform === "openai" &&
+    editForm.weekly_rate_mode &&
+    group?.weekly_rate_mode === editForm.weekly_rate_mode &&
+    group.weekly_rate?.status === "active"
+  ) {
+    return { ...editForm, rate_multiplier: group.weekly_rate.multiplier };
+  }
+  return editForm;
+});
+
 const createImageFinalPricePreview = computed(() =>
   buildImageFinalPricePreview(createForm),
 );
 const editImageFinalPricePreview = computed(() =>
-  buildImageFinalPricePreview(editForm),
+  buildImageFinalPricePreview(editPricingPreviewForm.value),
 );
 const createVideoFinalPricePreview = computed(() =>
   buildVideoFinalPricePreview(createForm),
 );
 const editVideoFinalPricePreview = computed(() =>
-  buildVideoFinalPricePreview(editForm),
+  buildVideoFinalPricePreview(editPricingPreviewForm.value),
 );
 
 // Codex 网页搜索单次默认价（与后端 defaultWebSearchPricePerCall 一致，官方 $10/1000 次）
@@ -5496,7 +5535,7 @@ const createWebSearchFinalPricePreview = computed(() =>
   buildWebSearchFinalPricePreview(createForm),
 );
 const editWebSearchFinalPricePreview = computed(() =>
-  buildWebSearchFinalPricePreview(editForm),
+  buildWebSearchFinalPricePreview(editPricingPreviewForm.value),
 );
 
 const resetDisabledBatchImagePricing = (
@@ -5755,6 +5794,7 @@ const closeCreateModal = () => {
   createForm.i18n = {};
   createForm.platform = "anthropic";
   createForm.rate_multiplier = 1.0;
+  createForm.weekly_rate_mode = "";
   createForm.is_exclusive = false;
   createForm.subscription_type = "standard";
   createForm.daily_limit_usd = null;
@@ -5902,6 +5942,7 @@ const handleCreateGroup = async () => {
     // 构建请求数据，包含模型路由配置
     const requestData = {
       ...createGroupForm,
+      weekly_rate_mode: createForm.platform === "openai" ? createForm.weekly_rate_mode : "" as const,
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
@@ -6051,6 +6092,7 @@ const handleEdit = async (group: AdminGroup) => {
   );
   editForm.platform = group.platform;
   editForm.rate_multiplier = group.rate_multiplier;
+  editForm.weekly_rate_mode = group.weekly_rate_mode ?? "";
   editForm.is_exclusive = group.is_exclusive;
   editForm.status = group.status;
   editForm.subscription_type = group.subscription_type || "standard";
@@ -6255,6 +6297,7 @@ const handleUpdateGroup = async () => {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
     const payload = {
       ...editForm,
+      weekly_rate_mode: editForm.platform === "openai" ? editForm.weekly_rate_mode : "" as const,
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,

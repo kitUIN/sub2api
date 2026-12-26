@@ -64,7 +64,10 @@ vi.mock("vue-i18n", async () => {
   const actual = await vi.importActual<typeof import("vue-i18n")>("vue-i18n");
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key }),
+    useI18n: () => ({
+      t: (key: string, values?: { price?: string }) =>
+        key === "admin.groups.webSearchPricing.finalPricePreview" ? values?.price : key,
+    }),
   };
 });
 
@@ -229,7 +232,7 @@ const submit = async (wrapper: ReturnType<typeof mountView>) => {
   return updateGroup.mock.calls[0][1];
 };
 
-describe("GroupsView OpenAI forced service tier", () => {
+describe("GroupsView OpenAI settings", () => {
   beforeEach(() => {
     localStorage.clear();
     listGroups.mockReset();
@@ -245,6 +248,53 @@ describe("GroupsView OpenAI forced service tier", () => {
     getCapacitySummary.mockResolvedValue([]);
     getLiveCapability.mockResolvedValue({ supported: false });
     updateGroup.mockResolvedValue({});
+  });
+
+  it("enables weekend pricing without overwriting the fallback rate", async () => {
+    const wrapper = await openEditDialog({ ...sourceGroup, rate_multiplier: 1.7 });
+    expect(wrapper.find('[data-testid="weekly-rate-weekend"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="weekly-rate-enabled"]').setValue(true);
+    await wrapper.get('[data-testid="weekly-rate-weekend"]').setValue(true);
+    expect(await submit(wrapper)).toMatchObject({
+      weekly_rate_mode: "weekend",
+      rate_multiplier: 1.7,
+    });
+    wrapper.unmount();
+  });
+
+  it("shows the saved weekly quote and clears the mode when disabled", async () => {
+    const wrapper = await openEditDialog({
+      ...sourceGroup, weekly_rate_mode: "weekend", rate_multiplier: 1.7,
+      weekly_rate: {
+        status: "active", multiplier: 0.8123, remaining_percent: 65.1,
+        planned_remaining_percent: 53.2, reset_at: "2026-12-28T03:30:00Z",
+      },
+    });
+    const form = wrapper.get("#edit-group-form");
+    expect(form.text()).toContain("0.8123×");
+    expect(form.text()).toContain("65.10%");
+    expect(form.text()).toContain("53.20%");
+    expect(form.text()).toContain("11:30");
+    expect(form.text()).toContain("$0.008123");
+    await form.get('[data-testid="weekly-rate-weekend"]').setValue(false);
+    expect(form.text()).not.toContain("0.8123×");
+    expect(form.text()).toContain("$0.017");
+    await form.get('[data-testid="weekly-rate-enabled"]').setValue(false);
+    expect(await submit(wrapper)).toMatchObject({
+      weekly_rate_mode: "",
+      rate_multiplier: 1.7,
+    });
+    wrapper.unmount();
+  });
+
+  it("explains inactive dynamic pricing and keeps its mode on edit", async () => {
+    const wrapper = await openEditDialog({
+      ...sourceGroup, weekly_rate_mode: "standard",
+      weekly_rate: {status: "account", multiplier: 1},
+    });
+    expect(wrapper.text()).toContain("admin.groups.weeklyRate.account");
+    expect(await submit(wrapper)).toMatchObject({ weekly_rate_mode: "standard" });
+    wrapper.unmount();
   });
 
   it("shows both switches off for a group that follows the client", async () => {

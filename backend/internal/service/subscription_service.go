@@ -787,6 +787,7 @@ func (s *SubscriptionService) ListUserSubscriptions(ctx context.Context, userID 
 	}
 	normalizeExpiredWindows(subs)
 	normalizeSubscriptionStatus(subs)
+	s.attachSubscriptionWeeklyRates(ctx, subs)
 	return subs, nil
 }
 
@@ -797,6 +798,7 @@ func (s *SubscriptionService) ListActiveUserSubscriptions(ctx context.Context, u
 		return nil, err
 	}
 	normalizeExpiredWindows(subs)
+	s.attachSubscriptionWeeklyRates(ctx, subs)
 	return subs, nil
 }
 
@@ -809,6 +811,7 @@ func (s *SubscriptionService) ListGroupSubscriptions(ctx context.Context, groupI
 	}
 	normalizeExpiredWindows(subs)
 	normalizeSubscriptionStatus(subs)
+	s.attachSubscriptionWeeklyRates(ctx, subs)
 	return subs, pag, nil
 }
 
@@ -821,6 +824,7 @@ func (s *SubscriptionService) List(ctx context.Context, page, pageSize int, user
 	}
 	normalizeExpiredWindows(subs)
 	normalizeSubscriptionStatus(subs)
+	s.attachSubscriptionWeeklyRates(ctx, subs)
 	return subs, pag, nil
 }
 
